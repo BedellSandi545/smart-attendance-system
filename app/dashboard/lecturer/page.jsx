@@ -40,6 +40,7 @@ import {
   FileText,
   History,
   Search,
+  Menu,
 } from "lucide-react";
 import {
   BarChart,
@@ -306,6 +307,7 @@ export default function LecturerDashboard() {
 
   // Profile dropdown
   const [showProfile, setShowProfile] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [viewSession, setViewSession] = useState(null); // { courseId, sessionId, courseName }
 
   // RFID / Serial
@@ -745,8 +747,14 @@ export default function LecturerDashboard() {
     <div
       style={{ display: "flex", minHeight: "100vh", background: "var(--bg)" }}
     >
+      {/* ── Mobile sidebar overlay ── */}
+      <div
+        className={`sidebar-overlay ${sidebarOpen ? "active" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+
       {/* ── Sidebar ── */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div
           style={{
             padding: "20px 16px",
@@ -808,7 +816,10 @@ export default function LecturerDashboard() {
                       : "1px solid transparent",
                   cursor: "pointer",
                 }}
-                onClick={() => setActivePanel(item.id)}
+                onClick={() => {
+                  setActivePanel(item.id);
+                  setSidebarOpen(false);
+                }}
               >
                 <item.Icon size={16} strokeWidth={1.8} />
                 <span>{item.label}</span>
@@ -916,47 +927,72 @@ export default function LecturerDashboard() {
         </div>
       </aside>
 
-      {/* ── Main ── */}
-      <div
-        style={{
-          marginLeft: 256,
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
+      {/* ── Main content ── */}
+      <div className="main-content">
         {/* Topbar */}
         <div
           style={{
-            padding: "18px 32px",
+            padding: "16px 24px",
             borderBottom: "1px solid var(--border)",
             background: "var(--surface)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: 12,
             position: "sticky",
             top: 0,
             zIndex: 40,
             boxShadow: "var(--shadow-sm)",
           }}
         >
-          <div>
-            <h1
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: 20,
-                fontWeight: 700,
-              }}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              minWidth: 0,
+            }}
+          >
+            <button
+              className="hamburger-btn"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label="Toggle navigation"
             >
-              {title}
-            </h1>
-            <p
-              style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 2 }}
-            >
-              {sub}
-            </p>
+              <Menu size={18} />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <h1
+                style={{
+                  fontFamily: "var(--font-display)",
+                  fontSize: 18,
+                  fontWeight: 700,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {title}
+              </h1>
+              <p
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-muted)",
+                  marginTop: 1,
+                }}
+              >
+                {sub}
+              </p>
+            </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div
+            className="topbar-actions"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              flexShrink: 0,
+            }}
+          >
             {activePanel === "attendance" && !serialConnected && (
               <button
                 className="btn btn-cyan"

@@ -31,6 +31,7 @@ import {
   Bell,
   TrendingUp,
   Eye,
+  Menu,
 } from "lucide-react";
 import {
   BarChart,
@@ -97,6 +98,7 @@ export default function AdminDashboard() {
 
   // Profile dropdown
   const [showProfile, setShowProfile] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // User detail view
   const [viewUser, setViewUser] = useState(null);
@@ -487,8 +489,14 @@ export default function AdminDashboard() {
     <div
       style={{ display: "flex", minHeight: "100vh", background: "var(--bg)" }}
     >
+      {/* ── Mobile sidebar overlay ── */}
+      <div
+        className={`sidebar-overlay ${sidebarOpen ? "active" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+
       {/* ── Sidebar ── */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         {/* Brand */}
         <div
           style={{
@@ -555,6 +563,7 @@ export default function AdminDashboard() {
                 onClick={() => {
                   setActivePanel(item.id);
                   setSearch("");
+                  setSidebarOpen(false);
                 }}
               >
                 <item.Icon size={16} strokeWidth={1.8} />
@@ -629,46 +638,71 @@ export default function AdminDashboard() {
       </aside>
 
       {/* ── Main content ── */}
-      <div
-        style={{
-          marginLeft: 256,
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
+      <div className="main-content">
         {/* Topbar */}
         <div
           style={{
-            padding: "18px 32px",
+            padding: "16px 24px",
             borderBottom: "1px solid var(--border)",
             background: "var(--surface)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: 12,
             position: "sticky",
             top: 0,
             zIndex: 40,
             boxShadow: "var(--shadow-sm)",
           }}
         >
-          <div>
-            <h1
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: 20,
-                fontWeight: 700,
-              }}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              minWidth: 0,
+            }}
+          >
+            <button
+              className="hamburger-btn"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label="Toggle navigation"
             >
-              {title}
-            </h1>
-            <p
-              style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 2 }}
-            >
-              {sub}
-            </p>
+              <Menu size={18} />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <h1
+                style={{
+                  fontFamily: "var(--font-display)",
+                  fontSize: 18,
+                  fontWeight: 700,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {title}
+              </h1>
+              <p
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-muted)",
+                  marginTop: 1,
+                }}
+              >
+                {sub}
+              </p>
+            </div>
           </div>
-          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <div
+            className="topbar-actions"
+            style={{
+              display: "flex",
+              gap: 12,
+              alignItems: "center",
+              flexShrink: 0,
+            }}
+          >
             {/* Profile dropdown */}
             <div style={{ position: "relative" }}>
               <button

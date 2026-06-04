@@ -32,6 +32,7 @@ import {
   RefreshCw,
   Activity,
   ChevronDown,
+  Menu,
 } from "lucide-react";
 import {
   BarChart,
@@ -153,6 +154,7 @@ export default function StudentDashboard() {
   const [submitting, setSubmitting] = useState(false);
   const [enrollKey, setEnrollKey] = useState("");
   const [showProfile, setShowProfile] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // Password reset
   const [resetSent, setResetSent] = useState(false);
@@ -368,8 +370,14 @@ export default function StudentDashboard() {
     <div
       style={{ display: "flex", minHeight: "100vh", background: "var(--bg)" }}
     >
+      {/* ── Mobile sidebar overlay ── */}
+      <div
+        className={`sidebar-overlay ${sidebarOpen ? "active" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+
       {/* ── Sidebar ── */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         {/* Brand */}
         <div
           style={{
@@ -433,7 +441,10 @@ export default function StudentDashboard() {
                       : "1px solid transparent",
                   cursor: "pointer",
                 }}
-                onClick={() => setActivePanel(item.id)}
+                onClick={() => {
+                  setActivePanel(item.id);
+                  setSidebarOpen(false);
+                }}
               >
                 <item.Icon size={16} strokeWidth={1.8} />
                 <span>{item.label}</span>
@@ -595,249 +606,278 @@ export default function StudentDashboard() {
       </aside>
 
       {/* ── Main ── */}
-      <div
-        style={{
-          marginLeft: 256,
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
+      <div className="main-content">
         {/* Topbar */}
         <div
           style={{
-            padding: "18px 32px",
+            padding: "16px 24px",
             borderBottom: "1px solid var(--border)",
             background: "var(--surface)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: 12,
             position: "sticky",
             top: 0,
             zIndex: 40,
             boxShadow: "var(--shadow-sm)",
           }}
         >
-          <div>
-            <h1
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: 20,
-                fontWeight: 700,
-              }}
-            >
-              {title}
-            </h1>
-            <p
-              style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 2 }}
-            >
-              {sub}
-            </p>
-          </div>
-          {activePanel === "enroll" && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 12,
-                color: "var(--cyan-dark)",
-                background: "var(--cyan-bg)",
-                border: "1px solid var(--cyan-light)",
-                padding: "7px 14px",
-                borderRadius: 99,
-              }}
-            >
-              <KeyRound size={13} />
-              Ask your lecturer or HOD for the enrollment key
-            </div>
-          )}
-          {activePanel === "overview" && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              minWidth: 0,
+            }}
+          >
             <button
-              className="btn btn-cyan btn-sm"
-              style={{ gap: 7 }}
-              onClick={() => setActivePanel("enroll")}
+              className="hamburger-btn"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label="Toggle navigation"
             >
-              <PlusCircle size={14} /> Enroll in a Course
+              <Menu size={18} />
             </button>
-          )}
-          {/* Profile dropdown */}
-          <div style={{ position: "relative" }}>
-            <button
-              onClick={() => setShowProfile((v) => !v)}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                background: showProfile ? "var(--surface-alt)" : "transparent",
-                border: "1px solid var(--border)",
-                borderRadius: 10,
-                padding: "7px 14px",
-                cursor: "pointer",
-                transition: "background 0.15s",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = "var(--surface-alt)";
-              }}
-              onMouseLeave={(e) => {
-                if (!showProfile)
-                  e.currentTarget.style.background = "transparent";
-              }}
-            >
+            <div style={{ minWidth: 0 }}>
+              <h1
+                style={{
+                  fontFamily: "var(--font-display)",
+                  fontSize: 18,
+                  fontWeight: 700,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {title}
+              </h1>
+              <p
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-muted)",
+                  marginTop: 1,
+                }}
+              >
+                {sub}
+              </p>
+            </div>
+          </div>
+          <div
+            className="topbar-actions"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              flexShrink: 0,
+            }}
+          >
+            {activePanel === "enroll" && (
               <div
                 style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: "50%",
-                  background:
-                    "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
                   display: "flex",
                   alignItems: "center",
-                  justifyContent: "center",
-                  fontWeight: 800,
-                  fontSize: 13,
-                  color: "#fff",
+                  gap: 8,
+                  fontSize: 12,
+                  color: "var(--cyan-dark)",
+                  background: "var(--cyan-bg)",
+                  border: "1px solid var(--cyan-light)",
+                  padding: "7px 14px",
+                  borderRadius: 99,
                 }}
               >
-                {currentUser?.name?.[0]?.toUpperCase() || "S"}
-              </div>
-              <div style={{ textAlign: "left" }}>
-                <div
-                  style={{
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: "var(--text)",
-                  }}
-                >
-                  {currentUser?.name?.split(" ")[0]}
-                </div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  Student
-                </div>
-              </div>
-              <ChevronDown
-                size={14}
-                color="var(--text-muted)"
-                style={{
-                  transform: showProfile ? "rotate(180deg)" : "none",
-                  transition: "transform 0.2s",
-                }}
-              />
-            </button>
-            {showProfile && (
-              <div
-                style={{
-                  position: "absolute",
-                  right: 0,
-                  top: "calc(100% + 6px)",
-                  background: "var(--surface)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 12,
-                  padding: 8,
-                  minWidth: 220,
-                  boxShadow: "0 8px 32px rgba(0,0,0,0.4)",
-                  zIndex: 100,
-                }}
-              >
-                <div
-                  style={{
-                    padding: "8px 12px 12px",
-                    borderBottom: "1px solid var(--border)",
-                    marginBottom: 6,
-                  }}
-                >
-                  <div style={{ fontSize: 13, fontWeight: 700 }}>
-                    {currentUser?.name}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    {currentUser?.email}
-                  </div>
-                </div>
-                {[
-                  {
-                    Icon: User,
-                    label: "My Profile",
-                    action: () => {
-                      setActivePanel("profile");
-                      setShowProfile(false);
-                    },
-                  },
-                  {
-                    Icon: KeyRound,
-                    label: "Change Password",
-                    action: () => {
-                      handlePasswordReset();
-                      setShowProfile(false);
-                    },
-                  },
-                ].map((item) => (
-                  <button
-                    key={item.label}
-                    onClick={item.action}
-                    style={{
-                      width: "100%",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "9px 12px",
-                      borderRadius: 8,
-                      border: "none",
-                      background: "transparent",
-                      cursor: "pointer",
-                      color: "var(--text)",
-                      fontSize: 13,
-                      textAlign: "left",
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = "var(--surface-alt)";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = "transparent";
-                    }}
-                  >
-                    <item.Icon size={14} color="var(--text-muted)" />
-                    {item.label}
-                  </button>
-                ))}
-                <div
-                  style={{
-                    borderTop: "1px solid var(--border)",
-                    marginTop: 6,
-                    paddingTop: 6,
-                  }}
-                >
-                  <button
-                    onClick={() => {
-                      signOut(auth);
-                      router.push("/");
-                    }}
-                    style={{
-                      width: "100%",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "9px 12px",
-                      borderRadius: 8,
-                      border: "none",
-                      background: "transparent",
-                      cursor: "pointer",
-                      color: "var(--danger)",
-                      fontSize: 13,
-                      textAlign: "left",
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = "var(--danger-bg)";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = "transparent";
-                    }}
-                  >
-                    <LogOut size={14} />
-                    Sign Out
-                  </button>
-                </div>
+                <KeyRound size={13} />
+                Ask your lecturer or HOD for the enrollment key
               </div>
             )}
+            {activePanel === "overview" && (
+              <button
+                className="btn btn-cyan btn-sm"
+                style={{ gap: 7 }}
+                onClick={() => setActivePanel("enroll")}
+              >
+                <PlusCircle size={14} /> Enroll in a Course
+              </button>
+            )}
+            {/* Profile dropdown */}
+            <div style={{ position: "relative" }}>
+              <button
+                onClick={() => setShowProfile((v) => !v)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  background: showProfile
+                    ? "var(--surface-alt)"
+                    : "transparent",
+                  border: "1px solid var(--border)",
+                  borderRadius: 10,
+                  padding: "7px 14px",
+                  cursor: "pointer",
+                  transition: "background 0.15s",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = "var(--surface-alt)";
+                }}
+                onMouseLeave={(e) => {
+                  if (!showProfile)
+                    e.currentTarget.style.background = "transparent";
+                }}
+              >
+                <div
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: "50%",
+                    background:
+                      "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontWeight: 800,
+                    fontSize: 13,
+                    color: "#fff",
+                  }}
+                >
+                  {currentUser?.name?.[0]?.toUpperCase() || "S"}
+                </div>
+                <div style={{ textAlign: "left" }}>
+                  <div
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: "var(--text)",
+                    }}
+                  >
+                    {currentUser?.name?.split(" ")[0]}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    Student
+                  </div>
+                </div>
+                <ChevronDown
+                  size={14}
+                  color="var(--text-muted)"
+                  style={{
+                    transform: showProfile ? "rotate(180deg)" : "none",
+                    transition: "transform 0.2s",
+                  }}
+                />
+              </button>
+              {showProfile && (
+                <div
+                  style={{
+                    position: "absolute",
+                    right: 0,
+                    top: "calc(100% + 6px)",
+                    background: "var(--surface)",
+                    border: "1px solid var(--border)",
+                    borderRadius: 12,
+                    padding: 8,
+                    minWidth: 220,
+                    boxShadow: "0 8px 32px rgba(0,0,0,0.4)",
+                    zIndex: 100,
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: "8px 12px 12px",
+                      borderBottom: "1px solid var(--border)",
+                      marginBottom: 6,
+                    }}
+                  >
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>
+                      {currentUser?.name}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {currentUser?.email}
+                    </div>
+                  </div>
+                  {[
+                    {
+                      Icon: User,
+                      label: "My Profile",
+                      action: () => {
+                        setActivePanel("profile");
+                        setShowProfile(false);
+                      },
+                    },
+                    {
+                      Icon: KeyRound,
+                      label: "Change Password",
+                      action: () => {
+                        handlePasswordReset();
+                        setShowProfile(false);
+                      },
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      onClick={item.action}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        padding: "9px 12px",
+                        borderRadius: 8,
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        color: "var(--text)",
+                        fontSize: 13,
+                        textAlign: "left",
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = "var(--surface-alt)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "transparent";
+                      }}
+                    >
+                      <item.Icon size={14} color="var(--text-muted)" />
+                      {item.label}
+                    </button>
+                  ))}
+                  <div
+                    style={{
+                      borderTop: "1px solid var(--border)",
+                      marginTop: 6,
+                      paddingTop: 6,
+                    }}
+                  >
+                    <button
+                      onClick={() => {
+                        signOut(auth);
+                        router.push("/");
+                      }}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        padding: "9px 12px",
+                        borderRadius: 8,
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        color: "var(--danger)",
+                        fontSize: 13,
+                        textAlign: "left",
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = "var(--danger-bg)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "transparent";
+                      }}
+                    >
+                      <LogOut size={14} />
+                      Sign Out
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
