@@ -232,7 +232,7 @@ export default function StudentDashboard() {
     enrolledCourses.length > 0
       ? Math.round(
           enrolledCourses.reduce(
-            (a, e) => a + (e.enroll.attendancePercentage ?? 100),
+            (a, e) => a + (e.enroll.attendancePercentage ?? 0),
             0,
           ) / enrolledCourses.length,
         )
@@ -281,8 +281,8 @@ export default function StudentDashboard() {
         enrolledAt: Date.now(),
         totalClasses: 0,
         attendedClasses: 0,
-        attendancePercentage: 100,
-        eligibleForExam: true,
+        attendancePercentage: 0,
+        eligibleForExam: false,
         lastScan: "",
       });
 
@@ -1203,7 +1203,7 @@ export default function StudentDashboard() {
                       .slice(0, 6)
                       .map(({ id, course, enroll }) => {
                         const pct = Math.round(
-                          enroll.attendancePercentage ?? 100,
+                          enroll.attendancePercentage ?? 0,
                         );
                         const eligible = enroll.eligibleForExam !== false;
                         return (
@@ -1362,7 +1362,7 @@ export default function StudentDashboard() {
                   }}
                 >
                   {enrolledCourses.map(({ id, course, enroll }) => {
-                    const pct = Math.round(enroll.attendancePercentage ?? 100);
+                    const pct = Math.round(enroll.attendancePercentage ?? 0);
                     const eligible = enroll.eligibleForExam !== false;
                     const attended = enroll.attendedClasses ?? 0;
                     const total = enroll.totalClasses ?? 0;
@@ -1793,9 +1793,7 @@ export default function StudentDashboard() {
                     style={{ display: "flex", flexDirection: "column", gap: 8 }}
                   >
                     {enrolledCourses.map(({ id, course, enroll }) => {
-                      const pct = Math.round(
-                        enroll.attendancePercentage ?? 100,
-                      );
+                      const pct = Math.round(enroll.attendancePercentage ?? 0);
                       return (
                         <div
                           key={id}

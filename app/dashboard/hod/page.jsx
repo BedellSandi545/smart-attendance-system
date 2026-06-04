@@ -101,7 +101,12 @@ export default function HODDashboard() {
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
   const [viewCourse, setViewCourse] = useState(null);
-  const [showProfile, setShowProfile] = useState(false); // course details modal
+  const [showProfile, setShowProfile] = useState(false);
+
+  // Confirm dialog
+  const [confirmModal, setConfirmModal] = useState(null);
+  const askConfirm = (message, onConfirm, danger = true) =>
+    setConfirmModal({ message, onConfirm, danger });
 
   // Form
   const [form, setForm] = useState({});
@@ -278,10 +283,14 @@ export default function HODDashboard() {
   };
 
   // ── Delete course ─────────────────────────────────────
-  const deleteCourse = async (id, name) => {
-    if (!confirm(`Delete course "${name}"? This cannot be undone.`)) return;
-    await remove(ref(db, `/Courses/${id}`));
-    showToast(`Course "${name}" deleted.`);
+  const deleteCourse = (id, name) => {
+    askConfirm(
+      `Delete course "${name}"? This action cannot be undone.`,
+      async () => {
+        await remove(ref(db, `/Courses/${id}`));
+        showToast(`Course "${name}" deleted.`);
+      },
+    );
   };
 
   // ── Reassign lecturer ─────────────────────────────────
@@ -2648,6 +2657,85 @@ export default function HODDashboard() {
                 style={{ flex: 1 }}
               >
                 <KeyRound size={14} /> Change Password
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ── Confirm Modal ── */}
+      {confirmModal && (
+        <div
+          className="modal-overlay"
+          onClick={(e) => e.target === e.currentTarget && setConfirmModal(null)}
+        >
+          <div className="modal" style={{ maxWidth: 420 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                marginBottom: 20,
+              }}
+            >
+              <div
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: 12,
+                  background: confirmModal.danger
+                    ? "var(--danger-bg)"
+                    : "var(--cyan-bg)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <Trash2
+                  size={18}
+                  color={confirmModal.danger ? "var(--danger)" : "var(--cyan)"}
+                />
+              </div>
+              <div>
+                <h3
+                  style={{
+                    fontFamily: "var(--font-display)",
+                    fontSize: 17,
+                    fontWeight: 700,
+                    margin: 0,
+                  }}
+                >
+                  Confirm Action
+                </h3>
+                <p
+                  style={{
+                    fontSize: 13,
+                    color: "var(--text-muted)",
+                    marginTop: 4,
+                    marginBottom: 0,
+                  }}
+                >
+                  {confirmModal.message}
+                </p>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button
+                className="btn btn-ghost"
+                style={{ flex: 1 }}
+                onClick={() => setConfirmModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className={`btn ${confirmModal.danger ? "btn-danger" : "btn-primary"}`}
+                style={{ flex: 1 }}
+                onClick={() => {
+                  confirmModal.onConfirm();
+                  setConfirmModal(null);
+                }}
+              >
+                Confirm
               </button>
             </div>
           </div>

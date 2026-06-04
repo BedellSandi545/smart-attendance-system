@@ -101,6 +101,12 @@ export default function AdminDashboard() {
   // User detail view
   const [viewUser, setViewUser] = useState(null);
 
+  // Confirm dialog
+  const [confirmModal, setConfirmModal] = useState(null);
+  // { message, danger, onConfirm }
+  const askConfirm = (message, onConfirm, danger = true) =>
+    setConfirmModal({ message, onConfirm, danger });
+
   // ── Auth guard ─────────────────────────────────────────
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -269,42 +275,47 @@ export default function AdminDashboard() {
   };
 
   // ── Delete ────────────────────────────────────────────
-  const deleteUser = async (uid, name) => {
-    if (!confirm(`Delete account for "${name}"? This cannot be undone.`))
-      return;
-    try {
-      // Delete from Firebase Auth via server API route
-      const idToken = await auth.currentUser.getIdToken();
-      const res = await fetch("/api/delete-user", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ uid }),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || "Failed to delete Auth account.");
-      }
-      // Also remove from Realtime Database
-      await remove(ref(db, `/Users/${uid}`));
-      showToast(`Account for "${name}" deleted.`);
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+  const deleteUser = (uid, name) => {
+    askConfirm(
+      `Delete account for "${name}"? This action cannot be undone.`,
+      async () => {
+        try {
+          // Delete from Firebase Auth via server API route
+          const idToken = await auth.currentUser.getIdToken();
+          const res = await fetch("/api/delete-user", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ uid }),
+          });
+          if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.error || "Failed to delete Auth account.");
+          }
+          // Also remove from Realtime Database
+          await remove(ref(db, `/Users/${uid}`));
+          showToast(`Account for "${name}" deleted.`);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      },
+    );
   };
 
-  const deleteDept = async (id) => {
-    if (!confirm(`Delete department "${id}"?`)) return;
-    await remove(ref(db, `/Departments/${id}`));
-    showToast("Department deleted.");
+  const deleteDept = (id) => {
+    askConfirm(`Delete department "${id}"?`, async () => {
+      await remove(ref(db, `/Departments/${id}`));
+      showToast("Department deleted.");
+    });
   };
 
-  const deleteRoom = async (id) => {
-    if (!confirm(`Delete room "${id}"?`)) return;
-    await remove(ref(db, `/Rooms/${id}`));
-    showToast("Room deleted.");
+  const deleteRoom = (id) => {
+    askConfirm(`Delete room "${id}"?`, async () => {
+      await remove(ref(db, `/Rooms/${id}`));
+      showToast("Room deleted.");
+    });
   };
 
   // ── Reset password ────────────────────────────────────
@@ -2168,6 +2179,85 @@ export default function AdminDashboard() {
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{d.value}</div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ── Confirm Modal ── */}
+      {confirmModal && (
+        <div
+          className="modal-overlay"
+          onClick={(e) => e.target === e.currentTarget && setConfirmModal(null)}
+        >
+          <div className="modal" style={{ maxWidth: 420 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                marginBottom: 20,
+              }}
+            >
+              <div
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: 12,
+                  background: confirmModal.danger
+                    ? "var(--danger-bg)"
+                    : "var(--cyan-bg)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <Trash2
+                  size={18}
+                  color={confirmModal.danger ? "var(--danger)" : "var(--cyan)"}
+                />
+              </div>
+              <div>
+                <h3
+                  style={{
+                    fontFamily: "var(--font-display)",
+                    fontSize: 17,
+                    fontWeight: 700,
+                    margin: 0,
+                  }}
+                >
+                  Confirm Action
+                </h3>
+                <p
+                  style={{
+                    fontSize: 13,
+                    color: "var(--text-muted)",
+                    marginTop: 4,
+                    marginBottom: 0,
+                  }}
+                >
+                  {confirmModal.message}
+                </p>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button
+                className="btn btn-ghost"
+                style={{ flex: 1 }}
+                onClick={() => setConfirmModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className={`btn ${confirmModal.danger ? "btn-danger" : "btn-primary"}`}
+                style={{ flex: 1 }}
+                onClick={() => {
+                  confirmModal.onConfirm();
+                  setConfirmModal(null);
+                }}
+              >
+                Confirm
+              </button>
             </div>
           </div>
         </div>
