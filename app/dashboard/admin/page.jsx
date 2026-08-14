@@ -1,68 +1,79 @@
 "use client";
-import { useState, useEffect } from "react";
-import { auth, db, secondaryAuth } from "@/lib/firebase";
+
+import { Suspense, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  signOut,
-  onAuthStateChanged,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  signOut,
 } from "firebase/auth";
-import { ref, get, set, update, onValue, remove } from "firebase/database";
-import { useRouter } from "next/navigation";
+import { ref, remove, set, update } from "firebase/database";
 import {
-  LayoutDashboard,
-  Users,
-  UserCheck,
-  GraduationCap,
-  Building2,
-  DoorOpen,
-  LogOut,
-  Loader2,
-  CheckCircle2,
-  XCircle,
-  ShieldCheck,
-  RefreshCw,
-  Trash2,
-  Activity,
-  BookOpen,
-  ChevronDown,
-  User,
-  KeyRound,
+  AlertTriangle,
   Bell,
-  TrendingUp,
+  BookOpen,
+  Building2,
+  CheckCircle2,
+  CreditCard,
+  DoorOpen,
   Eye,
-  Menu,
+  GraduationCap,
+  KeyRound,
+  Pencil,
+  Power,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  Users,
 } from "lucide-react";
 import {
-  BarChart,
   Bar,
-  XAxis,
-  YAxis,
+  BarChart,
   CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
   Cell,
   Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
 } from "recharts";
+import { auth, db, secondaryAuth } from "@/lib/firebase";
+import { AppError, friendlyError, readApiResponse } from "@/lib/errors";
+import { formatDateTime } from "@/lib/attendance";
+import { ADMIN_NAV } from "@/lib/nav";
+import { useRoleGuard } from "@/hooks/useRoleGuard";
+import { useRealtime } from "@/hooks/useRealtime";
+import DashboardShell from "@/components/DashboardShell";
+import EditUserModal from "@/components/EditUserModal";
+import {
+  Avatar,
+  ConfirmDialog,
+  EmptyState,
+  ErrorBanner,
+  ErrorScreen,
+  Field,
+  FieldGrid,
+  LoadingScreen,
+  Modal,
+  SectionCard,
+  StatCard,
+  StatGrid,
+  Toast,
+  useToast,
+} from "@/components/ui";
 
-// ── Sidebar nav items ──────────────────────────────────────
-const NAV = [
-  { id: "overview", Icon: LayoutDashboard, label: "Dashboard" },
-  { id: "hods", Icon: Users, label: "HODs", section: "User Management" },
-  { id: "lecturers", Icon: UserCheck, label: "Lecturers" },
-  { id: "students", Icon: GraduationCap, label: "Students" },
-  {
-    id: "departments",
-    Icon: Building2,
-    label: "Departments",
-    section: "System",
-  },
-  { id: "rooms", Icon: DoorOpen, label: "Rooms" },
-];
+const PATHS = {
+  users: "/Users",
+  departments: "/Departments",
+  rooms: "/Rooms",
+  courses: "/Courses",
+  enrollments: "/Enrollments",
+};
 
-// ── Role badge colours ─────────────────────────────────────
+const PANEL_IDS = [...ADMIN_NAV.map((n) => n.id), "profile"];
+
 const ROLE_BADGE = {
   systemAdmin: "badge-cyan",
   hod: "badge-green",
@@ -70,81 +81,81 @@ const ROLE_BADGE = {
   student: "badge-gray",
 };
 
-export default function AdminDashboard() {
+const PANEL_META = {
+  overview: {
+    title: "Dashboard Overview",
+    sub: "System summary and recent activity",
+  },
+  hods: { title: "HOD Accounts", sub: "Manage Heads of Department" },
+  lecturers: { title: "Lecturer Accounts", sub: "Manage lecturer accounts" },
+  students: {
+    title: "Student Accounts",
+    sub: "Manage student accounts and RFID cards",
+  },
+  departments: { title: "Departments", sub: "Manage school departments" },
+  rooms: {
+    title: "Rooms & Classrooms",
+    sub: "Manage rooms for RFID reader assignment",
+  },
+  alerts: {
+    title: "Notifications",
+    sub: "Issues that need an administrator's attention",
+  },
+  profile: { title: "My Profile", sub: "Your administrator account" },
+};
+
+const CHART_TOOLTIP = {
+  background: "var(--surface)",
+  border: "1px solid var(--border)",
+  borderRadius: 8,
+  fontSize: 12,
+  color: "var(--text)",
+};
+
+export default function AdminDashboardRoute() {
+  return (
+    <Suspense
+      fallback={
+        <LoadingScreen message="Loading dashboard..." color="var(--yellow-dark)" />
+      }
+    >
+      <AdminDashboard />
+    </Suspense>
+  );
+}
+
+function AdminDashboard() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const guard = useRoleGuard("systemAdmin");
+  const { data, error, clearError } = useRealtime(
+    PATHS,
+    guard.status === "ready",
+  );
 
-  // Auth
-  const [currentUser, setCurrentUser] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
-
-  // Data
-  const [users, setUsers] = useState({});
-  const [departments, setDepartments] = useState({});
-  const [rooms, setRooms] = useState({});
-
-  // UI
-  const [activePanel, setActivePanel] = useState("overview");
-  const [toast, setToast] = useState(null);
-  const [modal, setModal] = useState(null); // "hod"|"lecturer"|"student"|"department"|"room"|null
-  const [submitting, setSubmitting] = useState(false);
+  const { toast, showToast } = useToast();
   const [search, setSearch] = useState("");
-
-  // Form state
+  const [modal, setModal] = useState(null);
   const [form, setForm] = useState({});
-
-  // RFID assignment
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [confirm, setConfirm] = useState(null);
+  const [editUser, setEditUser] = useState(null);
   const [rfidTarget, setRfidTarget] = useState(null);
-  // rfidTarget: { studentUid, name, current }
 
-  // Profile dropdown
-  const [showProfile, setShowProfile] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  // User detail view
-  const [viewUser, setViewUser] = useState(null);
-
-  // Confirm dialog
-  const [confirmModal, setConfirmModal] = useState(null);
-  // { message, danger, onConfirm }
-  const askConfirm = (message, onConfirm, danger = true) =>
-    setConfirmModal({ message, onConfirm, danger });
-
-  // ── Auth guard ─────────────────────────────────────────
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        router.push("/");
-        return;
-      }
-      const snap = await get(ref(db, `/Users/${user.uid}`));
-      if (!snap.exists() || snap.val().role !== "systemAdmin") {
-        router.push("/");
-        return;
-      }
-      setCurrentUser(snap.val());
-      setAuthLoading(false);
-    });
-    return () => unsub();
-  }, [router]);
-
-  // ── Real-time data ────────────────────────────────────
-  useEffect(() => {
-    if (authLoading) return;
-    const unsubs = [
-      onValue(ref(db, "/Users"), (s) => setUsers(s.val() || {})),
-      onValue(ref(db, "/Departments"), (s) => setDepartments(s.val() || {})),
-      onValue(ref(db, "/Rooms"), (s) => setRooms(s.val() || {})),
-    ];
-    return () => unsubs.forEach((u) => u());
-  }, [authLoading]);
-
-  // ── Toast helper ──────────────────────────────────────
-  const showToast = (msg, type = "success") => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 4000);
+  const requested = searchParams.get("panel");
+  const activePanel = PANEL_IDS.includes(requested) ? requested : "overview";
+  const goPanel = (id) => {
+    setSearch("");
+    router.push(`/dashboard/admin?panel=${id}`);
   };
 
-  // ── Derived stats ─────────────────────────────────────
+  const users = useMemo(() => data.users || {}, [data.users]);
+  const departments = useMemo(() => data.departments || {}, [data.departments]);
+  const rooms = useMemo(() => data.rooms || {}, [data.rooms]);
+  const courses = useMemo(() => data.courses || {}, [data.courses]);
+  const enrollments = useMemo(() => data.enrollments || {}, [data.enrollments]);
+
   const userList = Object.entries(users);
   const hods = userList.filter(([, u]) => u.role === "hod");
   const lecturers = userList.filter(([, u]) => u.role === "lecturer");
@@ -152,137 +163,301 @@ export default function AdminDashboard() {
   const deptList = Object.entries(departments);
   const roomList = Object.entries(rooms);
 
-  // ── Search filter ─────────────────────────────────────
-  const filterList = (list) =>
-    list.filter(([, u]) =>
-      JSON.stringify(u).toLowerCase().includes(search.toLowerCase()),
-    );
+  /* ── Notifications ─────────────────────────────────────── */
+  const alerts = useMemo(() => {
+    const list = [];
 
-  // ── Form helpers ──────────────────────────────────────
-  const setF = (key, val) => setForm((f) => ({ ...f, [key]: val }));
+    students.forEach(([uid, u]) => {
+      if (!u.studentId) {
+        list.push({
+          key: `sid-${uid}`,
+          level: "error",
+          Icon: CreditCard,
+          title: `${u.name} has no Student ID`,
+          detail:
+            "Without a school ID this student cannot enroll in any course.",
+          href: `/dashboard/admin/users/${uid}`,
+        });
+      } else if (!u.rfidUid) {
+        list.push({
+          key: `rfid-${uid}`,
+          level: "warning",
+          Icon: CreditCard,
+          title: `${u.name} has no RFID card assigned`,
+          detail:
+            "The reader cannot mark this student present until a card UID is set.",
+          href: `/dashboard/admin/users/${uid}`,
+        });
+      }
+    });
+
+    // Two students sharing a card would make scanning ambiguous.
+    const byRfid = {};
+    students.forEach(([uid, u]) => {
+      if (!u.rfidUid) return;
+      const key = u.rfidUid.toUpperCase();
+      (byRfid[key] = byRfid[key] || []).push({ uid, name: u.name });
+    });
+    Object.entries(byRfid).forEach(([card, holders]) => {
+      if (holders.length > 1) {
+        list.push({
+          key: `dup-${card}`,
+          level: "error",
+          Icon: AlertTriangle,
+          title: `RFID card ${card} is assigned to ${holders.length} students`,
+          detail: holders.map((h) => h.name).join(", "),
+          href: `/dashboard/admin/users/${holders[0].uid}`,
+        });
+      }
+    });
+
+    deptList.forEach(([code, d]) => {
+      const hasHod = hods.some(([, u]) => u.department === code);
+      if (!hasHod) {
+        list.push({
+          key: `hod-${code}`,
+          level: "warning",
+          Icon: Users,
+          title: `${d.name} has no Head of Department`,
+          detail: "Courses cannot be created for a department without an HOD.",
+          href: `/dashboard/admin/departments/${code}`,
+        });
+      }
+    });
+
+    Object.entries(courses).forEach(([id, c]) => {
+      if (!c.assignedLecturer) {
+        list.push({
+          key: `lect-${id}`,
+          level: "warning",
+          Icon: BookOpen,
+          title: `"${c.courseName}" has no lecturer assigned`,
+          detail: "The Head of Department needs to assign a lecturer.",
+        });
+      }
+    });
+
+    userList.forEach(([uid, u]) => {
+      if (u.active === false) {
+        list.push({
+          key: `inactive-${uid}`,
+          level: "info",
+          Icon: Power,
+          title: `${u.name}'s account is deactivated`,
+          detail: `${u.role} — cannot sign in until reactivated.`,
+          href: `/dashboard/admin/users/${uid}`,
+        });
+      }
+    });
+
+    // Students who have already fallen below the exam threshold.
+    Object.entries(enrollments).forEach(([courseId, roster]) => {
+      Object.entries(roster || {}).forEach(([studentId, e]) => {
+        if (e.eligibleForExam === false) {
+          list.push({
+            key: `elig-${courseId}-${studentId}`,
+            level: "warning",
+            Icon: ShieldCheck,
+            title: `${e.studentName || studentId} is below 50% in ${
+              courses[courseId]?.courseName || "a course"
+            }`,
+            detail: `Currently ${Math.round(
+              e.attendancePercentage ?? 0,
+            )}% — not eligible for CAT or final examinations.`,
+          });
+        }
+      });
+    });
+
+    const order = { error: 0, warning: 1, info: 2 };
+    return list.sort((a, b) => order[a.level] - order[b.level]);
+  }, [students, hods, deptList, courses, enrollments, userList]);
+
+  /* ── Helpers ───────────────────────────────────────────── */
+
+  const setF = (key, value) => setForm((f) => ({ ...f, [key]: value }));
 
   const openModal = (type) => {
     setForm({});
+    setFormError("");
     setModal(type);
   };
 
   const closeModal = () => {
     setModal(null);
     setForm({});
+    setFormError("");
   };
 
-  // ── Create handlers ───────────────────────────────────
+  const filterList = (list) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(([, u]) =>
+      [u.name, u.email, u.studentId, u.staffId, u.rfidUid, u.department]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q)),
+    );
+  };
+
+  /* ── Create ────────────────────────────────────────────── */
+
   const handleCreate = async () => {
+    setFormError("");
     setSubmitting(true);
     try {
       if (modal === "department") {
-        if (!form.name || !form.code)
-          throw new Error("Name and code are required.");
+        if (!form.name?.trim() || !form.code?.trim())
+          throw new AppError("Department name and code are both required.");
         const code = form.code.trim().toUpperCase();
+        if (departments[code])
+          throw new AppError(`A department with the code ${code} already exists.`);
         await set(ref(db, `/Departments/${code}`), {
           name: form.name.trim(),
           code,
           createdAt: Date.now(),
         });
-        showToast(`Department "${form.name}" created!`);
+        showToast(`Department "${form.name.trim()}" created.`);
         closeModal();
         return;
       }
 
       if (modal === "room") {
-        if (!form.roomId || !form.roomName)
-          throw new Error("Room ID and name are required.");
+        if (!form.roomId?.trim() || !form.roomName?.trim())
+          throw new AppError("Room ID and room name are both required.");
         const id = form.roomId.trim().toUpperCase().replace(/\s+/g, "_");
+        if (rooms[id])
+          throw new AppError(`A room with the ID ${id} already exists.`);
+        const capacity = form.capacity ? parseInt(form.capacity, 10) : 0;
+        if (form.capacity && (isNaN(capacity) || capacity < 0))
+          throw new AppError("Capacity must be a positive number.");
         await set(ref(db, `/Rooms/${id}`), {
           name: form.roomName.trim(),
           department: form.department || "",
-          building: form.building || "",
-          floor: form.floor || "",
-          capacity: parseInt(form.capacity) || 0,
+          building: form.building?.trim() || "",
+          floor: form.floor?.trim() || "",
+          capacity,
           createdAt: Date.now(),
         });
-        showToast(`Room "${form.roomName}" created!`);
+        showToast(`Room "${form.roomName.trim()}" created.`);
         closeModal();
         return;
       }
 
-      // User creation
-      if (!form.name || !form.email || !form.password || !form.department)
-        throw new Error("Please fill all required fields.");
+      // ── User accounts ──
+      if (!form.name?.trim()) throw new AppError("Full name is required.");
+      if (!form.email?.trim()) throw new AppError("Email address is required.");
+      if (!form.password) throw new AppError("A password is required.");
       if (form.password.length < 6)
-        throw new Error("Password must be at least 6 characters.");
+        throw new AppError("Password must be at least 6 characters.");
+      if (!form.department) throw new AppError("Please select a department.");
 
+      let studentId = "";
+      let rfidUid = "";
+      if (modal === "student") {
+        studentId = form.studentId?.trim().toUpperCase() || "";
+        if (!studentId) throw new AppError("Student ID is required.");
+        const clash = students.find(([, u]) => u.studentId === studentId);
+        if (clash)
+          throw new AppError(
+            `Student ID ${studentId} is already used by ${clash[1].name}.`,
+          );
+
+        rfidUid = form.rfidUid?.trim().toUpperCase() || "";
+        if (rfidUid) {
+          const cardClash = userList.find(
+            ([, u]) => u.rfidUid?.toUpperCase() === rfidUid,
+          );
+          if (cardClash)
+            throw new AppError(
+              `RFID card ${rfidUid} is already assigned to ${cardClash[1].name}.`,
+            );
+        }
+      }
+
+      // The secondary Firebase app creates the account without signing the
+      // administrator out of their own session.
       const cred = await createUserWithEmailAndPassword(
         secondaryAuth,
-        form.email,
+        form.email.trim(),
         form.password,
       );
-      const uid = cred.user.uid;
 
-      const roleMap = { hod: "hod", lecturer: "lecturer", student: "student" };
       const userData = {
         name: form.name.trim(),
         email: form.email.trim(),
         department: form.department,
-        role: roleMap[modal],
+        role: modal,
         active: true,
         createdAt: Date.now(),
-        createdBy: currentUser?.name || "Admin",
+        createdBy: guard.user?.name || "Administrator",
       };
 
       if (modal === "hod" || modal === "lecturer") {
-        userData.staffId = form.staffId || "";
-        userData.phone = form.phone || "";
+        userData.staffId = form.staffId?.trim() || "";
+        userData.phone = form.phone?.trim() || "";
       }
 
       if (modal === "student") {
-        if (!form.studentId) throw new Error("Student ID is required.");
-        userData.studentId = form.studentId.trim().toUpperCase();
+        userData.studentId = studentId;
         userData.year = form.year || "1";
-        if (form.rfidUid) userData.rfidUid = form.rfidUid.trim().toUpperCase();
+        userData.phone = form.phone?.trim() || "";
+        if (rfidUid) userData.rfidUid = rfidUid;
       }
 
-      await set(ref(db, `/Users/${uid}`), userData);
-      showToast(`Account for "${form.name}" created!`);
+      await set(ref(db, `/Users/${cred.user.uid}`), userData);
+      await signOut(secondaryAuth);
+
+      showToast(`Account for "${userData.name}" created.`);
       closeModal();
     } catch (err) {
-      const msgs = {
-        "auth/email-already-in-use": "This email is already registered.",
-        "auth/invalid-email": "Invalid email address.",
-        "auth/weak-password": "Password is too weak.",
-      };
-      showToast(msgs[err.code] || err.message, "error");
+      setFormError(friendlyError(err, "Could not complete this action."));
     } finally {
       setSubmitting(false);
     }
   };
 
-  // ── Set RFID UID ─────────────────────────────────────
-  const handleSetRfid = async () => {
-    if (!rfidTarget || !rfidTarget.value?.trim()) {
-      showToast("Enter an RFID UID.", "error");
-      return;
+  /* ── Account actions ───────────────────────────────────── */
+
+  const resetPassword = async (email) => {
+    try {
+      await sendPasswordResetEmail(auth, email);
+      showToast(`Password reset email sent to ${email}.`);
+    } catch (err) {
+      showToast(friendlyError(err, "Could not send the reset email."), "error");
     }
-    await update(ref(db, `/Users/${rfidTarget.studentUid}`), {
-      rfidUid: rfidTarget.value.trim().toUpperCase(),
-    });
-    showToast(`RFID card set for ${rfidTarget.name}.`);
-    setRfidTarget(null);
   };
 
-  // ── Toggle active ─────────────────────────────────────
-  const toggleUser = async (uid, current) => {
-    await update(ref(db, `/Users/${uid}`), { active: !current });
-    showToast(`User ${current ? "deactivated" : "activated"}.`);
-  };
-
-  // ── Delete ────────────────────────────────────────────
-  const deleteUser = (uid, name) => {
-    askConfirm(
-      `Delete account for "${name}"? This action cannot be undone.`,
-      async () => {
+  const toggleUser = (uid, u) => {
+    const nowActive = u.active !== false;
+    setConfirm({
+      title: nowActive ? "Deactivate account" : "Activate account",
+      danger: nowActive,
+      confirmLabel: nowActive ? "Deactivate" : "Activate",
+      message: nowActive
+        ? `${u.name} will be blocked from signing in until reactivated.`
+        : `${u.name} will be able to sign in again.`,
+      onConfirm: async () => {
         try {
-          // Delete from Firebase Auth via server API route
+          await update(ref(db, `/Users/${uid}`), { active: !nowActive });
+          showToast(`Account ${nowActive ? "deactivated" : "activated"}.`);
+        } catch (err) {
+          showToast(
+            friendlyError(err, "Could not change the account status."),
+            "error",
+          );
+        }
+      },
+    });
+  };
+
+  const deleteUser = (uid, u) => {
+    setConfirm({
+      title: "Delete account permanently",
+      danger: true,
+      confirmLabel: "Delete permanently",
+      message: `This removes ${u.name}'s sign-in account, profile and every course enrollment. This cannot be undone.`,
+      onConfirm: async () => {
+        try {
           const idToken = await auth.currentUser.getIdToken();
           const res = await fetch("/api/delete-user", {
             method: "POST",
@@ -292,120 +467,159 @@ export default function AdminDashboard() {
             },
             body: JSON.stringify({ uid }),
           });
-          if (!res.ok) {
-            const data = await res.json();
-            throw new Error(data.error || "Failed to delete Auth account.");
-          }
-          // Also remove from Realtime Database
-          await remove(ref(db, `/Users/${uid}`));
-          showToast(`Account for "${name}" deleted.`);
+          await readApiResponse(res, "Could not delete the account.");
+          showToast(`Account for "${u.name}" deleted.`);
         } catch (err) {
-          showToast(err.message, "error");
+          showToast(friendlyError(err, "Could not delete the account."), "error");
         }
       },
-    );
-  };
-
-  const deleteDept = (id) => {
-    askConfirm(`Delete department "${id}"?`, async () => {
-      await remove(ref(db, `/Departments/${id}`));
-      showToast("Department deleted.");
     });
   };
 
-  const deleteRoom = (id) => {
-    askConfirm(`Delete room "${id}"?`, async () => {
-      await remove(ref(db, `/Rooms/${id}`));
-      showToast("Room deleted.");
+  const saveRfid = async () => {
+    try {
+      const value = rfidTarget.value?.trim().toUpperCase();
+      if (!value) throw new AppError("Enter the RFID card UID.");
+      const clash = userList.find(
+        ([uid, u]) =>
+          uid !== rfidTarget.uid && u.rfidUid?.toUpperCase() === value,
+      );
+      if (clash)
+        throw new AppError(
+          `That card is already assigned to ${clash[1].name}.`,
+        );
+      await update(ref(db, `/Users/${rfidTarget.uid}`), { rfidUid: value });
+      showToast(`RFID card set for ${rfidTarget.name}.`);
+      setRfidTarget(null);
+    } catch (err) {
+      setRfidTarget((t) => ({
+        ...t,
+        error: friendlyError(err, "Could not save the RFID card."),
+      }));
+    }
+  };
+
+  const deleteDept = (code, d) => {
+    const blockers =
+      userList.filter(([, u]) => u.department === code).length +
+      Object.values(courses).filter((c) => c.department === code).length +
+      roomList.filter(([, r]) => r.department === code).length;
+    if (blockers > 0) {
+      showToast(
+        `Cannot delete "${d.name}" — ${blockers} record${blockers !== 1 ? "s" : ""} still reference it.`,
+        "error",
+      );
+      return;
+    }
+    setConfirm({
+      title: "Delete department",
+      danger: true,
+      confirmLabel: "Delete",
+      message: `Delete "${d.name}" (${code})? This cannot be undone.`,
+      onConfirm: async () => {
+        try {
+          await remove(ref(db, `/Departments/${code}`));
+          showToast("Department deleted.");
+        } catch (err) {
+          showToast(
+            friendlyError(err, "Could not delete the department."),
+            "error",
+          );
+        }
+      },
     });
   };
 
-  // ── Reset password ────────────────────────────────────
-  const resetPW = async (email) => {
-    await sendPasswordResetEmail(auth, email);
-    showToast(`Password reset email sent to ${email}`);
+  const deleteRoom = (id, r) => {
+    const used = Object.values(courses).filter((c) => c.roomId === id).length;
+    if (used > 0) {
+      showToast(
+        `Cannot delete "${r.name}" — ${used} course${used !== 1 ? "s use" : " uses"} it.`,
+        "error",
+      );
+      return;
+    }
+    setConfirm({
+      title: "Delete room",
+      danger: true,
+      confirmLabel: "Delete",
+      message: `Delete "${r.name}" (${id})? This cannot be undone.`,
+      onConfirm: async () => {
+        try {
+          await remove(ref(db, `/Rooms/${id}`));
+          showToast("Room deleted.");
+        } catch (err) {
+          showToast(friendlyError(err, "Could not delete the room."), "error");
+        }
+      },
+    });
   };
 
-  // ── Logout ────────────────────────────────────────────
-  const handleLogout = async () => {
-    await signOut(auth);
-    router.push("/");
-  };
+  /* ── Guard states ──────────────────────────────────────── */
 
-  // ── Loading state ─────────────────────────────────────
-  if (authLoading) {
+  if (guard.status === "loading") {
     return (
-      <div
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          background: "var(--bg)",
-        }}
-      >
-        <div style={{ textAlign: "center" }}>
-          <Loader2
-            size={32}
-            color="var(--yellow-dark)"
-            style={{
-              margin: "0 auto 12px",
-              animation: "spin 0.7s linear infinite",
-              display: "block",
-            }}
-          />
-          <p style={{ color: "var(--text-muted)", fontSize: 14 }}>
-            Loading dashboard...
-          </p>
-        </div>
-      </div>
+      <LoadingScreen message="Loading dashboard..." color="var(--yellow-dark)" />
+    );
+  }
+  if (guard.status === "error") {
+    return (
+      <ErrorScreen
+        title="Could not verify your session"
+        message={guard.error}
+        onAction={guard.retry}
+      />
     );
   }
 
-  // ── Dept select options ───────────────────────────────
-  const deptOptions = deptList.map(([id, d]) => (
-    <option key={id} value={id}>
-      {d.name}
-    </option>
-  ));
+  /* ── Chart data ────────────────────────────────────────── */
 
-  // ── Panel title map ───────────────────────────────────
-  const panelTitles = {
-    overview: {
-      title: "Dashboard Overview",
-      sub: "System summary and recent activity",
-    },
-    hods: { title: "HOD Accounts", sub: "Manage Heads of Department" },
-    lecturers: { title: "Lecturer Accounts", sub: "Manage lecturer accounts" },
-    students: {
-      title: "Student Accounts",
-      sub: "Manage student accounts and RFID cards",
-    },
-    departments: { title: "Departments", sub: "Manage school departments" },
-    rooms: {
-      title: "Rooms & Classrooms",
-      sub: "Manage rooms for RFID reader assignment",
-    },
-  };
+  const deptChartData = deptList.map(([code, d]) => ({
+    name: d.code || code,
+    Students: students.filter(([, u]) => u.department === code).length,
+    Lecturers: lecturers.filter(([, u]) => u.department === code).length,
+  }));
 
-  const { title, sub } = panelTitles[activePanel] || {};
+  const rolePieData = [
+    { name: "Students", value: students.length, color: "#fcf300" },
+    { name: "Lecturers", value: lecturers.length, color: "#48cae4" },
+    { name: "HODs", value: hods.length, color: "#38b000" },
+  ].filter((d) => d.value > 0);
 
-  // ── User row renderer ─────────────────────────────────
-  const UserRow = ({ uid, u, showStudentId = false, onSetRfid }) => (
+  const activityData = [
+    { role: "HODs", list: hods },
+    { role: "Lecturers", list: lecturers },
+    { role: "Students", list: students },
+  ].map(({ role, list }) => ({
+    name: role,
+    Active: list.filter(([, u]) => u.active !== false).length,
+    Inactive: list.filter(([, u]) => u.active === false).length,
+  }));
+
+  const recentUsers = [...userList]
+    .sort((a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0))
+    .slice(0, 8);
+
+  /* ── Reusable row ──────────────────────────────────────────
+     A plain render function, not a nested component: defining a
+     component inside the render would remount every row on each
+     keystroke in the search box. */
+
+  const userRow = (uid, u, { showId = false, showRfid = false } = {}) => (
     <tr key={uid}>
       <td>
-        <div className="flex items-center gap-3">
-          <div
-            className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0"
-            style={{ background: "var(--cyan-bg)", color: "var(--cyan-dark)" }}
-          >
-            {u.name?.[0]?.toUpperCase() || "?"}
-          </div>
-          <span className="font-medium">{u.name}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <Avatar
+            name={u.name}
+            size={32}
+            from="var(--cyan)"
+            to="var(--cyan-dark)"
+          />
+          <span style={{ fontWeight: 600 }}>{u.name}</span>
         </div>
       </td>
       <td style={{ color: "var(--text-muted)", fontSize: 13 }}>{u.email}</td>
-      {showStudentId && (
+      {showId && (
         <td>
           <code
             style={{
@@ -416,11 +630,11 @@ export default function AdminDashboard() {
               borderRadius: 4,
             }}
           >
-            {onSetRfid ? u.studentId || "—" : u.studentId || u.staffId || "—"}
+            {u.studentId || u.staffId || "—"}
           </code>
         </td>
       )}
-      {onSetRfid && (
+      {showRfid && (
         <td>
           {u.rfidUid ? (
             <code
@@ -437,8 +651,10 @@ export default function AdminDashboard() {
           ) : (
             <button
               className="btn btn-ghost btn-sm"
-              style={{ fontSize: 11, padding: "2px 8px" }}
-              onClick={onSetRfid}
+              style={{ fontSize: 11, padding: "3px 9px" }}
+              onClick={() =>
+                setRfidTarget({ uid, name: u.name, value: "", error: "" })
+              }
             >
               + Set RFID
             </button>
@@ -454,984 +670,538 @@ export default function AdminDashboard() {
         </span>
       </td>
       <td>
-        <div style={{ display: "flex", gap: 6 }}>
+        <div className="row-actions">
           <button
             className="btn btn-ghost btn-sm"
-            onClick={() => setViewUser({ uid, ...u })}
-            title="View profile"
+            title="Open full profile"
+            onClick={() => router.push(`/dashboard/admin/users/${uid}`)}
           >
-            <Eye size={12} />
+            <Eye size={13} /> View
           </button>
           <button
             className="btn btn-ghost btn-sm"
-            onClick={() => resetPW(u.email)}
+            title="Edit details"
+            onClick={() => setEditUser({ uid, ...u })}
           >
-            Reset PW
+            <Pencil size={13} />
           </button>
           <button
             className="btn btn-ghost btn-sm"
-            onClick={() => toggleUser(uid, u.active !== false)}
+            title="Send password reset email"
+            onClick={() => resetPassword(u.email)}
           >
-            {u.active !== false ? "Deactivate" : "Activate"}
+            <KeyRound size={13} />
+          </button>
+          <button
+            className="btn btn-ghost btn-sm"
+            title={u.active !== false ? "Deactivate" : "Activate"}
+            onClick={() => toggleUser(uid, u)}
+          >
+            <Power size={13} />
           </button>
           <button
             className="btn btn-danger btn-sm"
-            onClick={() => deleteUser(uid, u.name)}
+            title="Delete permanently"
+            onClick={() => deleteUser(uid, u)}
           >
-            Delete
+            <Trash2 size={13} />
           </button>
         </div>
       </td>
     </tr>
   );
 
-  return (
-    <div
-      style={{ display: "flex", minHeight: "100vh", background: "var(--bg)" }}
-    >
-      {/* ── Mobile sidebar overlay ── */}
-      <div
-        className={`sidebar-overlay ${sidebarOpen ? "active" : ""}`}
-        onClick={() => setSidebarOpen(false)}
+  const searchablePanels = [
+    "hods",
+    "lecturers",
+    "students",
+    "departments",
+    "rooms",
+  ];
+  const createTypeFor = {
+    hods: "hod",
+    lecturers: "lecturer",
+    students: "student",
+    departments: "department",
+    rooms: "room",
+  };
+
+  const topbarActions = searchablePanels.includes(activePanel) ? (
+    <>
+      <input
+        className="form-input"
+        style={{ width: 210, padding: "8px 14px", fontSize: 13 }}
+        placeholder="Search..."
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
       />
+      <button
+        className="btn btn-primary"
+        onClick={() => openModal(createTypeFor[activePanel])}
+      >
+        + Add New
+      </button>
+    </>
+  ) : null;
 
-      {/* ── Sidebar ── */}
-      <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
-        {/* Brand */}
-        <div
-          style={{
-            padding: "20px 16px",
-            borderBottom: "1px solid var(--sidebar-border)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+  const { title, sub } = PANEL_META[activePanel] || PANEL_META.overview;
+
+  return (
+    <DashboardShell
+      role="systemAdmin"
+      user={guard.user}
+      activeId={activePanel}
+      title={title}
+      subtitle={sub}
+      actions={topbarActions}
+    >
+      <ErrorBanner message={error} onDismiss={clearError} />
+
+      {/* ═══ Overview ═══ */}
+      {activePanel === "overview" && (
+        <div className="fade-in">
+          <StatGrid columns={4}>
+            <StatCard
+              label="Total HODs"
+              value={hods.length}
+              Icon={Users}
+              color="var(--green)"
+              bg="var(--green-bg)"
+            />
+            <StatCard
+              label="Total Lecturers"
+              value={lecturers.length}
+              Icon={UserCheck}
+              color="var(--cyan)"
+              bg="var(--cyan-bg)"
+            />
+            <StatCard
+              label="Total Students"
+              value={students.length}
+              Icon={GraduationCap}
+              color="var(--yellow-dark)"
+              bg="var(--yellow-bg)"
+            />
+            <StatCard
+              label="Departments"
+              value={deptList.length}
+              Icon={Building2}
+              color="var(--green)"
+              bg="var(--green-bg)"
+            />
+          </StatGrid>
+
+          {alerts.length > 0 && (
             <div
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 10,
-                background:
-                  "linear-gradient(135deg, var(--yellow), var(--yellow-dark))",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
+              className="alert alert-warning"
+              style={{ marginBottom: 20, alignItems: "center" }}
             >
-              <img
-                src="/LOGO-ULK.png"
-                alt="ULK"
-                style={{ width: 36, height: 36, objectFit: "contain" }}
-              />
-            </div>
-            <div>
-              <div
-                style={{
-                  fontFamily: "var(--font-display)",
-                  fontWeight: 700,
-                  color: "#fff",
-                  fontSize: 13,
-                }}
-              >
-                ULK SSAS
-              </div>
-              <div style={{ fontSize: 11, color: "var(--sidebar-text)" }}>
-                System Administrator
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Nav */}
-        <nav style={{ flex: 1, padding: "12px 10px", overflowY: "auto" }}>
-          {NAV.map((item, i) => (
-            <div key={item.id}>
-              {item.section && (
-                <div className="section-label">{item.section}</div>
-              )}
-              {i === 0 && <div className="section-label">Overview</div>}
+              <Bell size={16} style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>
+                {alerts.length} item{alerts.length !== 1 ? "s" : ""} need
+                {alerts.length === 1 ? "s" : ""} your attention.
+              </span>
               <button
-                className={`sidebar-nav-item ${activePanel === item.id ? "active" : ""}`}
-                style={{
-                  width: "100%",
-                  background: "none",
-                  border:
-                    activePanel === item.id
-                      ? "1px solid rgba(252,243,0,0.20)"
-                      : "1px solid transparent",
-                  cursor: "pointer",
-                }}
-                onClick={() => {
-                  setActivePanel(item.id);
-                  setSearch("");
-                  setSidebarOpen(false);
-                }}
+                className="btn btn-ghost btn-sm"
+                onClick={() => goPanel("alerts")}
               >
-                <item.Icon size={16} strokeWidth={1.8} />
-                <span>{item.label}</span>
+                Review
               </button>
             </div>
-          ))}
-        </nav>
+          )}
 
-        {/* User card */}
-        <div
-          style={{
-            padding: "12px 10px",
-            borderTop: "1px solid var(--sidebar-border)",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              padding: "10px 12px",
-              borderRadius: 10,
-              background: "rgba(255,255,255,0.04)",
-              marginBottom: 8,
-            }}
-          >
-            <div
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: "50%",
-                background:
-                  "linear-gradient(135deg, var(--yellow), var(--yellow-dark))",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontWeight: 700,
-                fontSize: 14,
-                color: "#1a1a00",
-                flexShrink: 0,
-              }}
-            >
-              {currentUser?.name?.[0]?.toUpperCase() || "A"}
-            </div>
-            <div style={{ minWidth: 0 }}>
+          <div className="chart-grid">
+            <div className="card" style={{ padding: 20 }}>
               <div
                 style={{
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: "#fff",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {currentUser?.name || "Admin"}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--sidebar-text)" }}>
-                System Admin
-              </div>
-            </div>
-          </div>
-          <button
-            className="btn btn-danger btn-full btn-sm"
-            style={{ gap: 8 }}
-            onClick={handleLogout}
-          >
-            <LogOut size={13} /> Sign Out
-          </button>
-        </div>
-      </aside>
-
-      {/* ── Main content ── */}
-      <div className="main-content">
-        {/* Topbar */}
-        <div
-          style={{
-            padding: "16px 24px",
-            borderBottom: "1px solid var(--border)",
-            background: "var(--surface)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            position: "sticky",
-            top: 0,
-            zIndex: 40,
-            boxShadow: "var(--shadow-sm)",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 12,
-              minWidth: 0,
-            }}
-          >
-            <button
-              className="hamburger-btn"
-              onClick={() => setSidebarOpen((v) => !v)}
-              aria-label="Toggle navigation"
-            >
-              <Menu size={18} />
-            </button>
-            <div style={{ minWidth: 0 }}>
-              <h1
-                style={{
                   fontFamily: "var(--font-display)",
-                  fontSize: 18,
                   fontWeight: 700,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
+                  fontSize: 15,
                 }}
               >
-                {title}
-              </h1>
+                Users per Department
+              </div>
               <p
                 style={{
                   fontSize: 12,
                   color: "var(--text-muted)",
-                  marginTop: 1,
+                  marginBottom: 16,
                 }}
               >
-                {sub}
+                Students and lecturers broken down by department
               </p>
-            </div>
-          </div>
-          <div
-            className="topbar-actions"
-            style={{
-              display: "flex",
-              gap: 12,
-              alignItems: "center",
-              flexShrink: 0,
-            }}
-          >
-            {/* Profile dropdown */}
-            <div style={{ position: "relative" }}>
-              <button
-                onClick={() => setShowProfile((v) => !v)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  background: showProfile
-                    ? "var(--surface-alt)"
-                    : "transparent",
-                  border: "1px solid var(--border)",
-                  borderRadius: 10,
-                  padding: "7px 14px",
-                  cursor: "pointer",
-                  transition: "background 0.15s",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--surface-alt)";
-                }}
-                onMouseLeave={(e) => {
-                  if (!showProfile)
-                    e.currentTarget.style.background = "transparent";
-                }}
-              >
-                <div
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: "50%",
-                    background:
-                      "linear-gradient(135deg, var(--yellow), var(--yellow-dark))",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontWeight: 800,
-                    fontSize: 13,
-                    color: "#1a1a00",
-                  }}
-                >
-                  {currentUser?.name?.[0]?.toUpperCase() || "A"}
-                </div>
-                <div style={{ textAlign: "left" }}>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: "var(--text)",
-                    }}
+              {deptChartData.length > 0 ? (
+                <ResponsiveContainer width="100%" height={210}>
+                  <BarChart
+                    data={deptChartData}
+                    margin={{ top: 5, right: 5, left: -20, bottom: 5 }}
                   >
-                    {currentUser?.name?.split(" ")[0]}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    System Admin
-                  </div>
-                </div>
-                <ChevronDown
-                  size={14}
-                  color="var(--text-muted)"
-                  style={{
-                    transform: showProfile ? "rotate(180deg)" : "none",
-                    transition: "transform 0.2s",
-                  }}
-                />
-              </button>
-              {showProfile && (
-                <div
-                  style={{
-                    position: "absolute",
-                    right: 0,
-                    top: "calc(100% + 6px)",
-                    background: "var(--surface)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 12,
-                    padding: 8,
-                    minWidth: 220,
-                    boxShadow: "0 8px 32px rgba(0,0,0,0.4)",
-                    zIndex: 100,
-                  }}
-                >
-                  <div
-                    style={{
-                      padding: "8px 12px 12px",
-                      borderBottom: "1px solid var(--border)",
-                      marginBottom: 6,
-                    }}
-                  >
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      {currentUser?.name}
-                    </div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      {currentUser?.email}
-                    </div>
-                  </div>
-                  {[
-                    {
-                      Icon: User,
-                      label: "My Profile",
-                      action: () => {
-                        openModal("profile");
-                        setShowProfile(false);
-                      },
-                    },
-                    {
-                      Icon: KeyRound,
-                      label: "Change Password",
-                      action: async () => {
-                        try {
-                          await sendPasswordResetEmail(auth, currentUser.email);
-                          showToast("Password reset email sent!");
-                        } catch {
-                          showToast("Failed to send reset email", "error");
-                        }
-                        setShowProfile(false);
-                      },
-                    },
-                    {
-                      Icon: Bell,
-                      label: "Notifications",
-                      action: () => setShowProfile(false),
-                    },
-                  ].map((item) => (
-                    <button
-                      key={item.label}
-                      onClick={item.action}
-                      style={{
-                        width: "100%",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 10,
-                        padding: "9px 12px",
-                        borderRadius: 8,
-                        border: "none",
-                        background: "transparent",
-                        cursor: "pointer",
-                        color: "var(--text)",
-                        fontSize: 13,
-                        textAlign: "left",
-                        transition: "background 0.15s",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.background = "var(--surface-alt)";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = "transparent";
-                      }}
-                    >
-                      <item.Icon size={14} color="var(--text-muted)" />
-                      {item.label}
-                    </button>
-                  ))}
-                  <div
-                    style={{
-                      borderTop: "1px solid var(--border)",
-                      marginTop: 6,
-                      paddingTop: 6,
-                    }}
-                  >
-                    <button
-                      onClick={() => {
-                        signOut(auth);
-                        router.push("/");
-                      }}
-                      style={{
-                        width: "100%",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 10,
-                        padding: "9px 12px",
-                        borderRadius: 8,
-                        border: "none",
-                        background: "transparent",
-                        cursor: "pointer",
-                        color: "var(--danger)",
-                        fontSize: 13,
-                        textAlign: "left",
-                        transition: "background 0.15s",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.background = "var(--danger-bg)";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = "transparent";
-                      }}
-                    >
-                      <LogOut size={14} />
-                      Sign Out
-                    </button>
-                  </div>
-                </div>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="var(--border)"
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      allowDecimals={false}
+                      tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip contentStyle={CHART_TOOLTIP} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar dataKey="Students" fill="#fcf300" radius={[4, 4, 0, 0]} />
+                    <Bar
+                      dataKey="Lecturers"
+                      fill="#48cae4"
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <ChartEmpty message="No departments yet" />
               )}
             </div>
-            {["hods", "lecturers", "students", "departments", "rooms"].includes(
-              activePanel,
-            ) && (
-              <>
-                <input
-                  className="form-input"
-                  style={{ width: 220, padding: "8px 14px", fontSize: 13 }}
-                  placeholder="Search..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-                <button
-                  className="btn btn-primary"
-                  onClick={() =>
-                    openModal(
-                      activePanel === "hods"
-                        ? "hod"
-                        : activePanel === "lecturers"
-                          ? "lecturer"
-                          : activePanel === "students"
-                            ? "student"
-                            : activePanel === "departments"
-                              ? "department"
-                              : "room",
-                    )
-                  }
-                >
-                  + Add New
-                </button>
-              </>
-            )}
-          </div>
-        </div>
 
-        {/* Content */}
-        <div style={{ padding: 32, flex: 1 }}>
-          {/* ── Overview ── */}
-          {activePanel === "overview" && (
-            <div className="fade-in">
-              {/* Stats */}
+            <div className="card" style={{ padding: 20 }}>
               <div
                 style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(4,1fr)",
-                  gap: 16,
-                  marginBottom: 32,
+                  fontFamily: "var(--font-display)",
+                  fontWeight: 700,
+                  fontSize: 15,
                 }}
               >
-                {[
-                  {
-                    label: "Total HODs",
-                    value: hods.length,
-                    Icon: Users,
-                    color: "var(--green)",
-                    bg: "var(--green-bg)",
-                  },
-                  {
-                    label: "Total Lecturers",
-                    value: lecturers.length,
-                    Icon: UserCheck,
-                    color: "var(--cyan)",
-                    bg: "var(--cyan-bg)",
-                  },
-                  {
-                    label: "Total Students",
-                    value: students.length,
-                    Icon: GraduationCap,
-                    color: "var(--yellow-dark)",
-                    bg: "var(--yellow-bg)",
-                  },
-                  {
-                    label: "Departments",
-                    value: deptList.length,
-                    Icon: Building2,
-                    color: "var(--green)",
-                    bg: "var(--green-bg)",
-                  },
-                ].map((s) => (
-                  <div
-                    key={s.label}
-                    className="stat-card"
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 12,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: 12,
-                          color: "var(--text-muted)",
-                          fontWeight: 600,
-                          textTransform: "uppercase",
-                          letterSpacing: "0.5px",
-                        }}
-                      >
-                        {s.label}
-                      </span>
-                      <div
-                        style={{
-                          width: 34,
-                          height: 34,
-                          borderRadius: 9,
-                          background: s.bg,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <s.Icon size={16} color={s.color} strokeWidth={2} />
-                      </div>
-                    </div>
-                    <div
-                      style={{
-                        fontFamily: "var(--font-display)",
-                        fontSize: 34,
-                        fontWeight: 800,
-                        color: s.color,
-                        lineHeight: 1,
-                      }}
-                    >
-                      {s.value}
-                    </div>
-                  </div>
-                ))}
+                User Roles
               </div>
-
-              {/* ── Overview Charts ── */}
-              {(() => {
-                const deptChartData = deptList.map(([id, d]) => ({
-                  name: d.code || d.name.slice(0, 10),
-                  students: students.filter(
-                    (u) => u.department === (d.code || d.name),
-                  ).length,
-                  lecturers: lecturers.filter(
-                    (u) => u.department === (d.code || d.name),
-                  ).length,
-                }));
-                const rolePieData = [
-                  {
-                    name: "Students",
-                    value: students.length,
-                    color: "#fcf300",
-                  },
-                  {
-                    name: "Lecturers",
-                    value: lecturers.length,
-                    color: "#48cae4",
-                  },
-                  { name: "HODs", value: hods.length, color: "#38b000" },
-                ].filter((d) => d.value > 0);
-                return (
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "3fr 2fr",
-                      gap: 16,
-                      marginBottom: 32,
-                    }}
-                  >
-                    <div className="card" style={{ padding: 20 }}>
-                      <div
-                        style={{
-                          fontFamily: "var(--font-display)",
-                          fontWeight: 700,
-                          fontSize: 15,
-                          marginBottom: 2,
-                        }}
-                      >
-                        Users per Department
-                      </div>
-                      <p
-                        style={{
-                          fontSize: 12,
-                          color: "var(--text-muted)",
-                          marginBottom: 16,
-                        }}
-                      >
-                        Students and lecturers breakdown by department
-                      </p>
-                      {deptChartData.length > 0 ? (
-                        <ResponsiveContainer width="100%" height={200}>
-                          <BarChart
-                            data={deptChartData}
-                            margin={{ top: 5, right: 5, left: -20, bottom: 5 }}
-                          >
-                            <CartesianGrid
-                              strokeDasharray="3 3"
-                              stroke="var(--border)"
-                              vertical={false}
-                            />
-                            <XAxis
-                              dataKey="name"
-                              tick={{ fontSize: 11, fill: "var(--text-muted)" }}
-                              axisLine={false}
-                              tickLine={false}
-                            />
-                            <YAxis
-                              tick={{ fontSize: 11, fill: "var(--text-muted)" }}
-                              axisLine={false}
-                              tickLine={false}
-                            />
-                            <Tooltip
-                              contentStyle={{
-                                background: "var(--surface)",
-                                border: "1px solid var(--border)",
-                                borderRadius: 8,
-                                fontSize: 12,
-                                color: "var(--text)",
-                              }}
-                              cursor={{ fill: "rgba(255,255,255,0.03)" }}
-                            />
-                            <Legend wrapperStyle={{ fontSize: 11 }} />
-                            <Bar
-                              dataKey="students"
-                              name="Students"
-                              fill="#fcf300"
-                              radius={[4, 4, 0, 0]}
-                            />
-                            <Bar
-                              dataKey="lecturers"
-                              name="Lecturers"
-                              fill="#48cae4"
-                              radius={[4, 4, 0, 0]}
-                            />
-                          </BarChart>
-                        </ResponsiveContainer>
-                      ) : (
-                        <div
-                          style={{
-                            height: 200,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            color: "var(--text-muted)",
-                            fontSize: 13,
-                          }}
-                        >
-                          No departments yet
-                        </div>
-                      )}
-                    </div>
-                    <div className="card" style={{ padding: 20 }}>
-                      <div
-                        style={{
-                          fontFamily: "var(--font-display)",
-                          fontWeight: 700,
-                          fontSize: 15,
-                          marginBottom: 2,
-                        }}
-                      >
-                        User Roles
-                      </div>
-                      <p
-                        style={{
-                          fontSize: 12,
-                          color: "var(--text-muted)",
-                          marginBottom: 16,
-                        }}
-                      >
-                        Distribution across all user roles
-                      </p>
-                      {rolePieData.length > 0 ? (
-                        <ResponsiveContainer width="100%" height={200}>
-                          <PieChart>
-                            <Pie
-                              data={rolePieData}
-                              cx="50%"
-                              cy="50%"
-                              innerRadius={52}
-                              outerRadius={80}
-                              dataKey="value"
-                              paddingAngle={4}
-                              strokeWidth={0}
-                            >
-                              {rolePieData.map((entry, i) => (
-                                <Cell key={i} fill={entry.color} />
-                              ))}
-                            </Pie>
-                            <Tooltip
-                              contentStyle={{
-                                background: "var(--surface)",
-                                border: "1px solid var(--border)",
-                                borderRadius: 8,
-                                fontSize: 12,
-                              }}
-                            />
-                            <Legend wrapperStyle={{ fontSize: 11 }} />
-                          </PieChart>
-                        </ResponsiveContainer>
-                      ) : (
-                        <div
-                          style={{
-                            height: 200,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            color: "var(--text-muted)",
-                            fontSize: 13,
-                          }}
-                        >
-                          No users yet
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Recent users table */}
-              <div className="card">
-                <div
-                  style={{
-                    padding: "18px 24px",
-                    borderBottom: "1px solid var(--border)",
-                  }}
-                >
-                  <h3
-                    style={{
-                      fontFamily: "var(--font-display)",
-                      fontSize: 16,
-                      fontWeight: 700,
-                    }}
-                  >
-                    Recent Users
-                  </h3>
-                </div>
-                <div style={{ overflowX: "auto" }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Email</th>
-                        <th>Role</th>
-                        <th>Department</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {userList.slice(0, 10).map(([uid, u]) => (
-                        <tr key={uid}>
-                          <td className="font-medium">{u.name}</td>
-                          <td
-                            style={{ color: "var(--text-muted)", fontSize: 13 }}
-                          >
-                            {u.email}
-                          </td>
-                          <td>
-                            <span
-                              className={`badge ${ROLE_BADGE[u.role] || "badge-gray"}`}
-                            >
-                              {u.role}
-                            </span>
-                          </td>
-                          <td>
-                            {departments[u.department]?.name ||
-                              u.department ||
-                              "—"}
-                          </td>
-                          <td>
-                            <span
-                              className={`badge ${u.active !== false ? "badge-green" : "badge-red"}`}
-                            >
-                              {u.active !== false ? "Active" : "Inactive"}
-                            </span>
-                          </td>
-                        </tr>
+              <p
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-muted)",
+                  marginBottom: 16,
+                }}
+              >
+                Distribution across all user roles
+              </p>
+              {rolePieData.length > 0 ? (
+                <ResponsiveContainer width="100%" height={210}>
+                  <PieChart>
+                    <Pie
+                      data={rolePieData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={54}
+                      outerRadius={82}
+                      dataKey="value"
+                      paddingAngle={4}
+                      strokeWidth={0}
+                    >
+                      {rolePieData.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
                       ))}
-                      {userList.length === 0 && (
-                        <tr>
-                          <td
-                            colSpan={5}
-                            style={{
-                              textAlign: "center",
-                              padding: 48,
-                              color: "var(--text-muted)",
-                            }}
+                    </Pie>
+                    <Tooltip contentStyle={CHART_TOOLTIP} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                  </PieChart>
+                </ResponsiveContainer>
+              ) : (
+                <ChartEmpty message="No users yet" />
+              )}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: 20, marginBottom: 24 }}>
+            <div
+              style={{
+                fontFamily: "var(--font-display)",
+                fontWeight: 700,
+                fontSize: 15,
+              }}
+            >
+              Account Activity
+            </div>
+            <p
+              style={{
+                fontSize: 12,
+                color: "var(--text-muted)",
+                marginBottom: 16,
+              }}
+            >
+              Active versus deactivated accounts for each role
+            </p>
+            {userList.length > 0 ? (
+              <ResponsiveContainer width="100%" height={200}>
+                <BarChart
+                  data={activityData}
+                  margin={{ top: 5, right: 5, left: -20, bottom: 5 }}
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke="var(--border)"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip contentStyle={CHART_TOOLTIP} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="Active" fill="#38b000" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Inactive" fill="#e63946" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <ChartEmpty message="No users yet" />
+            )}
+          </div>
+
+          <SectionCard
+            title="Recently Created Accounts"
+            subtitle="The newest accounts added to the system"
+            padded={false}
+          >
+            {recentUsers.length === 0 ? (
+              <EmptyState
+                Icon={Users}
+                title="No users yet"
+                message="Start by creating departments, then HOD accounts."
+                action={
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => goPanel("departments")}
+                  >
+                    Create a department
+                  </button>
+                }
+              />
+            ) : (
+              <div className="table-responsive">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Email</th>
+                      <th>Role</th>
+                      <th>Department</th>
+                      <th>Created</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentUsers.map(([uid, u]) => (
+                      <tr
+                        key={uid}
+                        className="row-link"
+                        onClick={() =>
+                          router.push(`/dashboard/admin/users/${uid}`)
+                        }
+                      >
+                        <td style={{ fontWeight: 600 }}>{u.name}</td>
+                        <td style={{ color: "var(--text-muted)", fontSize: 13 }}>
+                          {u.email}
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${ROLE_BADGE[u.role] || "badge-gray"}`}
                           >
-                            No users yet. Start by creating departments and HOD
-                            accounts.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                            {u.role}
+                          </span>
+                        </td>
+                        <td>
+                          {departments[u.department]?.name || u.department || "—"}
+                        </td>
+                        <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                          {formatDateTime(u.createdAt)}
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${u.active !== false ? "badge-green" : "badge-red"}`}
+                          >
+                            {u.active !== false ? "Active" : "Inactive"}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            </div>
-          )}
+            )}
+          </SectionCard>
+        </div>
+      )}
 
-          {/* ── HODs ── */}
-          {activePanel === "hods" && (
-            <div className="card fade-in" style={{ overflowX: "auto" }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Email</th>
-                    <th>Staff ID</th>
-                    <th>Department</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filterList(hods).map(([uid, u]) => (
-                    <UserRow key={uid} uid={uid} u={u} showStudentId />
-                  ))}
-                  {filterList(hods).length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={6}
-                        style={{
-                          textAlign: "center",
-                          padding: 48,
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        No HODs found. Click &quot;Add New&quot; to create one.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+      {/* ═══ HODs / Lecturers / Students ═══ */}
+      {activePanel === "hods" && (
+        <div className="card fade-in table-responsive">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Staff ID</th>
+                <th>Department</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filterList(hods).map(([uid, u]) =>
+                userRow(uid, u, { showId: true }),
+              )}
+            </tbody>
+          </table>
+          {filterList(hods).length === 0 && (
+            <EmptyState
+              Icon={Users}
+              tone="green"
+              title={search ? "No matching HODs" : "No HOD accounts yet"}
+              message={
+                search
+                  ? "Try a different search term."
+                  : "Create an HOD for each department so courses can be managed."
+              }
+              action={
+                !search && (
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => openModal("hod")}
+                  >
+                    Create HOD account
+                  </button>
+                )
+              }
+            />
           )}
+        </div>
+      )}
 
-          {/* ── Lecturers ── */}
-          {activePanel === "lecturers" && (
-            <div className="card fade-in" style={{ overflowX: "auto" }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Email</th>
-                    <th>Department</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filterList(lecturers).map(([uid, u]) => (
-                    <UserRow key={uid} uid={uid} u={u} />
-                  ))}
-                  {filterList(lecturers).length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        style={{
-                          textAlign: "center",
-                          padding: 48,
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        No lecturers found. Click &quot;Add New&quot; to create
-                        one.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+      {activePanel === "lecturers" && (
+        <div className="card fade-in table-responsive">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Staff ID</th>
+                <th>Department</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filterList(lecturers).map(([uid, u]) =>
+                userRow(uid, u, { showId: true }),
+              )}
+            </tbody>
+          </table>
+          {filterList(lecturers).length === 0 && (
+            <EmptyState
+              Icon={UserCheck}
+              title={search ? "No matching lecturers" : "No lecturer accounts yet"}
+              message={
+                search
+                  ? "Try a different search term."
+                  : "Lecturers run class sessions and the RFID reader."
+              }
+              action={
+                !search && (
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => openModal("lecturer")}
+                  >
+                    Create lecturer account
+                  </button>
+                )
+              }
+            />
           )}
+        </div>
+      )}
 
-          {/* ── Students ── */}
-          {activePanel === "students" && (
-            <div className="card fade-in" style={{ overflowX: "auto" }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Email</th>
-                    <th>Student ID</th>
-                    <th>RFID Card UID</th>
-                    <th>Department</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filterList(students).map(([uid, u]) => (
-                    <UserRow
-                      key={uid}
-                      uid={uid}
-                      u={u}
-                      showStudentId
-                      onSetRfid={() =>
-                        setRfidTarget({
-                          studentUid: uid,
-                          name: u.name,
-                          value: u.rfidUid || "",
-                        })
-                      }
-                    />
-                  ))}
-                  {filterList(students).length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={7}
-                        style={{
-                          textAlign: "center",
-                          padding: 48,
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        No students found. Click &quot;Add New&quot; to create
-                        one.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+      {activePanel === "students" && (
+        <div className="card fade-in table-responsive">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Student ID</th>
+                <th>RFID Card UID</th>
+                <th>Department</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filterList(students).map(([uid, u]) =>
+                userRow(uid, u, { showId: true, showRfid: true }),
+              )}
+            </tbody>
+          </table>
+          {filterList(students).length === 0 && (
+            <EmptyState
+              Icon={GraduationCap}
+              tone="yellow"
+              title={search ? "No matching students" : "No student accounts yet"}
+              message={
+                search
+                  ? "Try a different search term."
+                  : "Each student needs a school ID and an RFID card UID to be scanned."
+              }
+              action={
+                !search && (
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => openModal("student")}
+                  >
+                    Create student account
+                  </button>
+                )
+              }
+            />
           )}
+        </div>
+      )}
 
-          {/* ── Departments ── */}
-          {activePanel === "departments" && (
-            <div className="card fade-in" style={{ overflowX: "auto" }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Code</th>
-                    <th>Department Name</th>
-                    <th>HOD Assigned</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {deptList.map(([id, d]) => (
-                    <tr key={id}>
+      {/* ═══ Departments ═══ */}
+      {activePanel === "departments" && (
+        <div className="card fade-in table-responsive">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Department Name</th>
+                <th>HOD Assigned</th>
+                <th>Lecturers</th>
+                <th>Students</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {deptList
+                .filter(
+                  ([code, d]) =>
+                    !search.trim() ||
+                    `${code} ${d.name}`
+                      .toLowerCase()
+                      .includes(search.trim().toLowerCase()),
+                )
+                .map(([code, d]) => {
+                  const hod = hods.find(([, u]) => u.department === code);
+                  return (
+                    <tr key={code}>
                       <td>
                         <code
                           style={{
@@ -1442,564 +1212,266 @@ export default function AdminDashboard() {
                             borderRadius: 4,
                           }}
                         >
-                          {id}
+                          {code}
                         </code>
                       </td>
-                      <td className="font-medium">{d.name}</td>
+                      <td style={{ fontWeight: 600 }}>{d.name}</td>
                       <td style={{ color: "var(--text-muted)" }}>
-                        {d.hodName || "Not assigned"}
+                        {hod ? hod[1].name : "Not assigned"}
                       </td>
                       <td>
-                        <button
-                          className="btn btn-danger btn-sm"
-                          onClick={() => deleteDept(id)}
-                        >
-                          Delete
-                        </button>
+                        {lecturers.filter(([, u]) => u.department === code).length}
                       </td>
-                    </tr>
-                  ))}
-                  {deptList.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={4}
-                        style={{
-                          textAlign: "center",
-                          padding: 48,
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        No departments yet. Create one first before adding
-                        users.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* ── Rooms ── */}
-          {activePanel === "rooms" && (
-            <div className="card fade-in" style={{ overflowX: "auto" }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Room ID</th>
-                    <th>Name</th>
-                    <th>Department</th>
-                    <th>Building</th>
-                    <th>Capacity</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {roomList.map(([id, r]) => (
-                    <tr key={id}>
                       <td>
-                        <code
-                          style={{
-                            fontSize: 12,
-                            color: "var(--green-dark)",
-                            background: "var(--green-bg)",
-                            padding: "2px 8px",
-                            borderRadius: 4,
-                          }}
-                        >
-                          {id}
-                        </code>
+                        {students.filter(([, u]) => u.department === code).length}
                       </td>
-                      <td className="font-medium">{r.name}</td>
                       <td>
-                        {departments[r.department]?.name || r.department || "—"}
-                      </td>
-                      <td style={{ color: "var(--text-muted)" }}>
-                        {r.building || "—"}
-                      </td>
-                      <td>{r.capacity || "—"}</td>
-                      <td>
-                        <button
-                          className="btn btn-danger btn-sm"
-                          onClick={() => deleteRoom(id)}
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {roomList.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={6}
-                        style={{
-                          textAlign: "center",
-                          padding: 48,
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        No rooms yet. Add rooms so RFID readers can be assigned.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* ── Create Modal ── */}
-      {modal && (
-        <div
-          className="modal-overlay"
-          onClick={(e) => e.target === e.currentTarget && closeModal()}
-        >
-          <div className="modal">
-            <h3
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: 20,
-                fontWeight: 700,
-                marginBottom: 4,
-              }}
-            >
-              {modal === "hod" && "Create HOD Account"}
-              {modal === "lecturer" && "Create Lecturer Account"}
-              {modal === "student" && "Create Student Account"}
-              {modal === "department" && "Add Department"}
-              {modal === "room" && "Add Room / Classroom"}
-            </h3>
-            <p
-              style={{
-                fontSize: 13,
-                color: "var(--text-muted)",
-                marginBottom: 24,
-              }}
-            >
-              {modal === "student" &&
-                "Student ID must match their RFID card UID"}
-              {modal === "department" && "Add a new department to the system"}
-              {modal === "room" &&
-                "Add a room that RFID readers can be assigned to"}
-              {(modal === "hod" || modal === "lecturer") &&
-                "This will create a Firebase login for the user"}
-            </p>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: 16,
-              }}
-            >
-              {/* Department form */}
-              {modal === "department" && (
-                <>
-                  <div className="form-group" style={{ gridColumn: "1/-1" }}>
-                    <label className="form-label">Department Name *</label>
-                    <input
-                      className="form-input"
-                      placeholder="e.g. Computer Information Systems"
-                      value={form.name || ""}
-                      onChange={(e) => setF("name", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: "1/-1" }}>
-                    <label className="form-label">Department Code *</label>
-                    <input
-                      className="form-input"
-                      placeholder="e.g. CIS"
-                      value={form.code || ""}
-                      onChange={(e) => setF("code", e.target.value)}
-                    />
-                  </div>
-                </>
-              )}
-
-              {/* Room form */}
-              {modal === "room" && (
-                <>
-                  <div className="form-group">
-                    <label className="form-label">Room ID *</label>
-                    <input
-                      className="form-input"
-                      placeholder="e.g. CIS_ROOM_1"
-                      value={form.roomId || ""}
-                      onChange={(e) => setF("roomId", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Room Name *</label>
-                    <input
-                      className="form-input"
-                      placeholder="e.g. CIS Lab 1"
-                      value={form.roomName || ""}
-                      onChange={(e) => setF("roomName", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Department</label>
-                    <select
-                      className="form-select"
-                      value={form.department || ""}
-                      onChange={(e) => setF("department", e.target.value)}
-                    >
-                      <option value="">Select Department</option>
-                      {deptOptions}
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Building</label>
-                    <input
-                      className="form-input"
-                      placeholder="e.g. Block A"
-                      value={form.building || ""}
-                      onChange={(e) => setF("building", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Floor</label>
-                    <input
-                      className="form-input"
-                      placeholder="e.g. Ground Floor"
-                      value={form.floor || ""}
-                      onChange={(e) => setF("floor", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Capacity</label>
-                    <input
-                      className="form-input"
-                      type="number"
-                      placeholder="40"
-                      value={form.capacity || ""}
-                      onChange={(e) => setF("capacity", e.target.value)}
-                    />
-                  </div>
-                </>
-              )}
-
-              {/* User forms (hod / lecturer / student) */}
-              {["hod", "lecturer", "student"].includes(modal) && (
-                <>
-                  <div className="form-group" style={{ gridColumn: "1/-1" }}>
-                    <label className="form-label">Full Name *</label>
-                    <input
-                      className="form-input"
-                      placeholder="e.g. John Doe"
-                      value={form.name || ""}
-                      onChange={(e) => setF("name", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Email *</label>
-                    <input
-                      className="form-input"
-                      type="email"
-                      placeholder="user@school.edu"
-                      value={form.email || ""}
-                      onChange={(e) => setF("email", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Password *</label>
-                    <input
-                      className="form-input"
-                      type="password"
-                      placeholder="Min 6 characters"
-                      value={form.password || ""}
-                      onChange={(e) => setF("password", e.target.value)}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Department *</label>
-                    <select
-                      className="form-select"
-                      value={form.department || ""}
-                      onChange={(e) => setF("department", e.target.value)}
-                    >
-                      <option value="">Select Department</option>
-                      {deptOptions}
-                    </select>
-                  </div>
-
-                  {/* HOD / Lecturer extra fields */}
-                  {(modal === "hod" || modal === "lecturer") && (
-                    <>
-                      <div className="form-group">
-                        <label className="form-label">Staff ID</label>
-                        <input
-                          className="form-input"
-                          placeholder="e.g. HOD001"
-                          value={form.staffId || ""}
-                          onChange={(e) => setF("staffId", e.target.value)}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label">Phone (optional)</label>
-                        <input
-                          className="form-input"
-                          placeholder="+250..."
-                          value={form.phone || ""}
-                          onChange={(e) => setF("phone", e.target.value)}
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  {/* Student extra fields */}
-                  {modal === "student" && (
-                    <>
-                      <div className="form-group">
-                        <label className="form-label">Student ID *</label>
-                        <input
-                          className="form-input"
-                          placeholder="e.g. CSC/19/0042"
-                          value={form.studentId || ""}
-                          onChange={(e) => setF("studentId", e.target.value)}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label">
-                          RFID Card UID{" "}
-                          <span
-                            style={{
-                              color: "var(--text-muted)",
-                              fontWeight: 400,
-                            }}
+                        <div className="row-actions">
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            onClick={() =>
+                              router.push(`/dashboard/admin/departments/${code}`)
+                            }
                           >
-                            — optional, can be set later
-                          </span>
-                        </label>
-                        <input
-                          className="form-input"
-                          placeholder="e.g. A3F20B1C (get from Serial Monitor)"
-                          value={form.rfidUid || ""}
-                          onChange={(e) => setF("rfidUid", e.target.value)}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label">Year of Study</label>
-                        <select
-                          className="form-select"
-                          value={form.year || "1"}
-                          onChange={(e) => setF("year", e.target.value)}
-                        >
-                          <option value="1">Year 1</option>
-                          <option value="2">Year 2</option>
-                          <option value="3">Year 3</option>
-                          <option value="4">Year 4</option>
-                        </select>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-
-            {/* Accent bar */}
-            <div
-              style={{
-                display: "flex",
-                gap: 4,
-                marginTop: 24,
-                marginBottom: 20,
-              }}
-            >
-              <div
-                style={{
-                  height: 3,
-                  flex: 1,
-                  borderRadius: 99,
-                  background: "var(--yellow)",
-                }}
-              />
-              <div
-                style={{
-                  height: 3,
-                  flex: 1,
-                  borderRadius: 99,
-                  background: "var(--green)",
-                }}
-              />
-              <div
-                style={{
-                  height: 3,
-                  flex: 1,
-                  borderRadius: 99,
-                  background: "var(--cyan)",
-                }}
-              />
-            </div>
-
-            <div style={{ display: "flex", gap: 12 }}>
-              <button
-                className="btn btn-ghost flex-1"
-                onClick={closeModal}
-                style={{ flex: 1 }}
-              >
-                Cancel
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={handleCreate}
-                disabled={submitting}
-                style={{ flex: 2 }}
-              >
-                {submitting ? (
-                  <>
-                    <span className="spinner" /> Creating...
-                  </>
-                ) : (
-                  "Create →"
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Set RFID Modal ── */}
-      {rfidTarget && (
-        <div
-          className="modal-overlay"
-          onClick={(e) => e.target === e.currentTarget && setRfidTarget(null)}
-        >
-          <div className="modal" style={{ maxWidth: 400 }}>
-            <h3
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: 18,
-                fontWeight: 700,
-                marginBottom: 4,
-              }}
-            >
-              Set RFID Card
-            </h3>
-            <p
-              style={{
-                fontSize: 13,
-                color: "var(--text-muted)",
-                marginBottom: 20,
-              }}
-            >
-              Student: <strong>{rfidTarget.name}</strong>
-              <br />
-              Tap the card on the RFID reader with Serial Monitor open at 115200
-              baud to get the UID, then enter it below.
-            </p>
-            <div className="form-group" style={{ marginBottom: 20 }}>
-              <label className="form-label">RFID Card UID</label>
-              <input
-                className="form-input"
-                placeholder="e.g. A3F20B1C"
-                value={rfidTarget.value}
-                onChange={(e) =>
-                  setRfidTarget((t) => ({ ...t, value: e.target.value }))
-                }
-              />
-            </div>
-            <div style={{ display: "flex", gap: 12 }}>
-              <button
-                className="btn btn-ghost"
-                onClick={() => setRfidTarget(null)}
-                style={{ flex: 1 }}
-              >
-                Cancel
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={handleSetRfid}
-                style={{ flex: 2 }}
-              >
-                Save RFID
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Toast ── */}
-      {toast && (
-        <div
-          className={`toast toast-${toast.type}`}
-          style={{ display: "flex", alignItems: "center", gap: 10 }}
-        >
-          {toast.type === "success" ? (
-            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-          ) : (
-            <XCircle size={16} style={{ flexShrink: 0 }} />
+                            <Eye size={13} /> View
+                          </button>
+                          <button
+                            className="btn btn-danger btn-sm"
+                            onClick={() => deleteDept(code, d)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+          {deptList.length === 0 && (
+            <EmptyState
+              Icon={Building2}
+              tone="green"
+              title="No departments yet"
+              message="Departments come first — every user, course and room belongs to one."
+              action={
+                <button
+                  className="btn btn-primary"
+                  onClick={() => openModal("department")}
+                >
+                  Add a department
+                </button>
+              }
+            />
           )}
-          {toast.msg}
         </div>
       )}
 
-      {/* ── Admin Profile Modal ── */}
-      {modal === "profile" && (
-        <div
-          className="modal-overlay"
-          onClick={(e) => e.target === e.currentTarget && closeModal()}
-        >
-          <div className="modal" style={{ maxWidth: 520 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: 24,
-              }}
-            >
-              <h3
-                style={{
-                  fontFamily: "var(--font-display)",
-                  fontSize: 20,
-                  fontWeight: 700,
-                }}
-              >
-                System Administrator Profile
-              </h3>
-              <button className="btn btn-ghost btn-sm" onClick={closeModal}>
-                ✕
-              </button>
+      {/* ═══ Rooms ═══ */}
+      {activePanel === "rooms" && (
+        <div className="card fade-in table-responsive">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Room ID</th>
+                <th>Name</th>
+                <th>Department</th>
+                <th>Building</th>
+                <th>Capacity</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {roomList
+                .filter(
+                  ([id, r]) =>
+                    !search.trim() ||
+                    `${id} ${r.name} ${r.building || ""}`
+                      .toLowerCase()
+                      .includes(search.trim().toLowerCase()),
+                )
+                .map(([id, r]) => (
+                  <tr key={id}>
+                    <td>
+                      <code
+                        style={{
+                          fontSize: 12,
+                          color: "var(--green-dark)",
+                          background: "var(--green-bg)",
+                          padding: "2px 8px",
+                          borderRadius: 4,
+                        }}
+                      >
+                        {id}
+                      </code>
+                    </td>
+                    <td style={{ fontWeight: 600 }}>{r.name}</td>
+                    <td>
+                      {departments[r.department]?.name || r.department || "—"}
+                    </td>
+                    <td style={{ color: "var(--text-muted)" }}>
+                      {r.building || "—"}
+                    </td>
+                    <td>{r.capacity || "—"}</td>
+                    <td>
+                      <div className="row-actions">
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() =>
+                            router.push(`/dashboard/admin/rooms/${id}`)
+                          }
+                        >
+                          <Eye size={13} /> View
+                        </button>
+                        <button
+                          className="btn btn-danger btn-sm"
+                          onClick={() => deleteRoom(id, r)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+          {roomList.length === 0 && (
+            <EmptyState
+              Icon={DoorOpen}
+              title="No rooms yet"
+              message="Add rooms so Heads of Department can schedule courses in them."
+              action={
+                <button
+                  className="btn btn-primary"
+                  onClick={() => openModal("room")}
+                >
+                  Add a room
+                </button>
+              }
+            />
+          )}
+        </div>
+      )}
+
+      {/* ═══ Notifications ═══ */}
+      {activePanel === "alerts" && (
+        <div className="fade-in">
+          {alerts.length === 0 ? (
+            <div className="card">
+              <EmptyState
+                Icon={CheckCircle2}
+                tone="green"
+                title="Everything looks healthy"
+                message="No missing RFID cards, unassigned departments or deactivated accounts to review."
+              />
             </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {alerts.map((a) => (
+                <div
+                  key={a.key}
+                  className="card"
+                  style={{
+                    padding: "14px 18px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 14,
+                    borderLeft: `3px solid ${
+                      a.level === "error"
+                        ? "var(--danger)"
+                        : a.level === "warning"
+                          ? "var(--yellow-dark)"
+                          : "var(--cyan)"
+                    }`,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 10,
+                      flexShrink: 0,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      background:
+                        a.level === "error"
+                          ? "var(--danger-bg)"
+                          : a.level === "warning"
+                            ? "var(--yellow-bg)"
+                            : "var(--cyan-bg)",
+                    }}
+                  >
+                    <a.Icon
+                      size={17}
+                      color={
+                        a.level === "error"
+                          ? "var(--danger)"
+                          : a.level === "warning"
+                            ? "var(--yellow-dark)"
+                            : "var(--cyan-dark)"
+                      }
+                    />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 14, fontWeight: 600 }}>{a.title}</div>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        color: "var(--text-muted)",
+                        marginTop: 2,
+                      }}
+                    >
+                      {a.detail}
+                    </div>
+                  </div>
+                  {a.href && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      style={{ flexShrink: 0 }}
+                      onClick={() => router.push(a.href)}
+                    >
+                      Open
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ═══ Profile ═══ */}
+      {activePanel === "profile" && (
+        <div className="fade-in" style={{ maxWidth: 640 }}>
+          <div className="card" style={{ padding: 26, marginBottom: 20 }}>
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
-                gap: 16,
-                padding: 16,
-                background: "var(--surface-alt)",
-                borderRadius: 12,
+                gap: 18,
                 marginBottom: 24,
+                paddingBottom: 22,
+                borderBottom: "1px solid var(--border)",
+                flexWrap: "wrap",
               }}
             >
-              <div
-                style={{
-                  width: 64,
-                  height: 64,
-                  borderRadius: "50%",
-                  background:
-                    "linear-gradient(135deg, var(--yellow), var(--yellow-dark))",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontWeight: 800,
-                  fontSize: 24,
-                  color: "#1a1a00",
-                  flexShrink: 0,
-                }}
-              >
-                {currentUser?.name?.[0]?.toUpperCase() || "A"}
-              </div>
+              <Avatar
+                name={guard.user.name}
+                size={66}
+                from="var(--yellow)"
+                to="var(--yellow-dark)"
+                textColor="#1a1a00"
+              />
               <div>
                 <div
                   style={{
                     fontFamily: "var(--font-display)",
-                    fontWeight: 700,
-                    fontSize: 18,
+                    fontWeight: 800,
+                    fontSize: 20,
                   }}
                 >
-                  {currentUser?.name}
+                  {guard.user.name}
                 </div>
                 <div
                   style={{
@@ -2008,294 +1480,452 @@ export default function AdminDashboard() {
                     marginTop: 2,
                   }}
                 >
-                  {currentUser?.email}
+                  {guard.user.email}
                 </div>
                 <span
                   className="badge badge-yellow"
-                  style={{ marginTop: 6, fontSize: 11 }}
+                  style={{ marginTop: 8, fontSize: 11 }}
                 >
                   System Administrator
                 </span>
               </div>
             </div>
+
+            <FieldGrid columns={2}>
+              <Field label="Full Name" value={guard.user.name} />
+              <Field label="Email Address" value={guard.user.email} />
+              <Field label="Role" value="System Administrator" />
+              <Field label="Accounts Managed" value={userList.length} />
+              <Field label="Departments" value={deptList.length} />
+              <Field label="Rooms" value={roomList.length} />
+            </FieldGrid>
+          </div>
+
+          <SectionCard
+            title="Password & Security"
+            subtitle="Passwords are changed through an emailed reset link"
+          >
             <div
               style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
+                display: "flex",
                 gap: 12,
-                marginBottom: 24,
+                flexWrap: "wrap",
+                alignItems: "center",
               }}
             >
-              {[
-                { label: "Full Name", value: currentUser?.name },
-                { label: "Email Address", value: currentUser?.email },
-                { label: "Role", value: "System Administrator" },
-                { label: "Total Users Managed", value: userList.length },
-                { label: "Total HODs", value: hods.length },
-                { label: "Total Departments", value: deptList.length },
-              ].map((d) => (
-                <div
-                  key={d.label}
-                  style={{
-                    padding: "12px 14px",
-                    background: "var(--surface-alt)",
-                    borderRadius: 9,
-                  }}
-                >
-                  <div
-                    style={{
-                      fontSize: 10,
-                      color: "var(--text-muted)",
-                      textTransform: "uppercase",
-                      letterSpacing: "0.5px",
-                      marginBottom: 4,
-                    }}
-                  >
-                    {d.label}
-                  </div>
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>
-                    {d.value ?? "—"}
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div style={{ display: "flex", gap: 12 }}>
-              <button
-                className="btn btn-ghost"
-                onClick={closeModal}
-                style={{ flex: 1 }}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  fontSize: 13,
+                  color: "var(--text-muted)",
+                  flex: 1,
+                  minWidth: 220,
+                }}
               >
-                Close
-              </button>
+                <ShieldCheck size={16} />A reset link will be sent to{" "}
+                {guard.user.email}.
+              </div>
               <button
                 className="btn btn-primary"
-                onClick={async () => {
-                  try {
-                    await sendPasswordResetEmail(auth, currentUser.email);
-                    showToast("Password reset email sent!");
-                  } catch {
-                    showToast("Failed to send reset email", "error");
-                  }
-                  closeModal();
-                }}
-                style={{ flex: 1 }}
+                onClick={() => resetPassword(guard.user.email)}
               >
-                <KeyRound size={14} /> Change Password
+                <KeyRound size={14} /> Send reset email
               </button>
             </div>
-          </div>
+          </SectionCard>
         </div>
       )}
 
-      {/* ── User Detail Modal ── */}
-      {viewUser && (
-        <div
-          className="modal-overlay"
-          onClick={(e) => e.target === e.currentTarget && setViewUser(null)}
+      {/* ═══ Create modal ═══ */}
+      {modal && (
+        <Modal
+          title={
+            {
+              hod: "Create HOD Account",
+              lecturer: "Create Lecturer Account",
+              student: "Create Student Account",
+              department: "Add Department",
+              room: "Add Room / Classroom",
+            }[modal]
+          }
+          subtitle={
+            {
+              hod: "Creates a sign-in account that can manage its department.",
+              lecturer:
+                "Creates a sign-in account that can run sessions and the RFID reader.",
+              student:
+                "The Student ID keys enrollments; the RFID UID links the physical card.",
+              department: "Departments scope every user, course and room.",
+              room: "Rooms let Heads of Department schedule where a class meets.",
+            }[modal]
+          }
+          onClose={closeModal}
+          maxWidth={modal === "department" ? 460 : 580}
         >
-          <div className="modal" style={{ maxWidth: 520 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: 20,
-              }}
-            >
-              <h3
-                style={{
-                  fontFamily: "var(--font-display)",
-                  fontSize: 18,
-                  fontWeight: 700,
-                }}
-              >
-                User Profile
-              </h3>
-              <button
-                className="btn btn-ghost btn-sm"
-                onClick={() => setViewUser(null)}
-              >
-                ✕
-              </button>
+          {formError && (
+            <div className="alert alert-error" style={{ marginBottom: 18 }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0 }} /> {formError}
             </div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 16,
-                padding: 16,
-                background: "var(--surface-alt)",
-                borderRadius: 12,
-                marginBottom: 20,
-              }}
-            >
-              <div
-                style={{
-                  width: 56,
-                  height: 56,
-                  borderRadius: "50%",
-                  background:
-                    "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontWeight: 800,
-                  fontSize: 20,
-                  color: "#fff",
-                }}
-              >
-                {viewUser.name?.[0]?.toUpperCase() || "?"}
-              </div>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 16 }}>
-                  {viewUser.name}
+          )}
+
+          <div className="field-grid field-grid-2">
+            {modal === "department" && (
+              <>
+                <div style={{ gridColumn: "1/-1" }}>
+                  <label className="form-label">Department Name *</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. Computer Information Systems"
+                    value={form.name || ""}
+                    onChange={(e) => setF("name", e.target.value)}
+                  />
                 </div>
-                <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
-                  {viewUser.email}
-                </div>
-                <span
-                  className={`badge ${ROLE_BADGE[viewUser.role] || "badge-gray"}`}
-                  style={{ marginTop: 6, fontSize: 11 }}
-                >
-                  {viewUser.role}
-                </span>
-              </div>
-            </div>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: 10,
-              }}
-            >
-              {[
-                {
-                  label: "Department",
-                  value:
-                    departments[viewUser.department]?.name ||
-                    viewUser.department ||
-                    "—",
-                },
-                {
-                  label: "Staff / Student ID",
-                  value: viewUser.staffId || viewUser.studentId || "—",
-                },
-                {
-                  label: "RFID Card UID",
-                  value: viewUser.rfidUid || "Not assigned",
-                },
-                { label: "Year", value: viewUser.year || "—" },
-                {
-                  label: "Account Status",
-                  value: viewUser.active !== false ? "Active" : "Inactive",
-                },
-                { label: "Phone", value: viewUser.phone || "—" },
-              ].map((d) => (
-                <div
-                  key={d.label}
-                  style={{
-                    padding: "10px 12px",
-                    background: "var(--surface-alt)",
-                    borderRadius: 8,
-                  }}
-                >
+                <div style={{ gridColumn: "1/-1" }}>
+                  <label className="form-label">Department Code *</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. CIS"
+                    value={form.code || ""}
+                    onChange={(e) => setF("code", e.target.value)}
+                    style={{ textTransform: "uppercase" }}
+                  />
                   <div
                     style={{
-                      fontSize: 10,
+                      fontSize: 11,
                       color: "var(--text-muted)",
-                      textTransform: "uppercase",
-                      letterSpacing: "0.5px",
-                      marginBottom: 3,
+                      marginTop: 5,
                     }}
                   >
-                    {d.label}
+                    The code is permanent — it is the database key for this
+                    department.
                   </div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{d.value}</div>
                 </div>
-              ))}
-            </div>
+              </>
+            )}
+
+            {modal === "room" && (
+              <>
+                <div>
+                  <label className="form-label">Room ID *</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. CIS_ROOM_1"
+                    value={form.roomId || ""}
+                    onChange={(e) => setF("roomId", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Room Name *</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. CIS Lab 1"
+                    value={form.roomName || ""}
+                    onChange={(e) => setF("roomName", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Department</label>
+                  <select
+                    className="form-select"
+                    value={form.department || ""}
+                    onChange={(e) => setF("department", e.target.value)}
+                  >
+                    <option value="">Select Department</option>
+                    {deptList.map(([code, d]) => (
+                      <option key={code} value={code}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label">Capacity</label>
+                  <input
+                    className="form-input"
+                    type="number"
+                    min="0"
+                    placeholder="40"
+                    value={form.capacity || ""}
+                    onChange={(e) => setF("capacity", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Building</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. Block A"
+                    value={form.building || ""}
+                    onChange={(e) => setF("building", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Floor</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. Ground Floor"
+                    value={form.floor || ""}
+                    onChange={(e) => setF("floor", e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+
+            {["hod", "lecturer", "student"].includes(modal) && (
+              <>
+                <div style={{ gridColumn: "1/-1" }}>
+                  <label className="form-label">Full Name *</label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. Jean Pierre Habimana"
+                    value={form.name || ""}
+                    onChange={(e) => setF("name", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Email *</label>
+                  <input
+                    className="form-input"
+                    type="email"
+                    placeholder="user@ulk.ac.rw"
+                    value={form.email || ""}
+                    onChange={(e) => setF("email", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Password *</label>
+                  <input
+                    className="form-input"
+                    type="password"
+                    placeholder="Minimum 6 characters"
+                    value={form.password || ""}
+                    onChange={(e) => setF("password", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Department *</label>
+                  <select
+                    className="form-select"
+                    value={form.department || ""}
+                    onChange={(e) => setF("department", e.target.value)}
+                  >
+                    <option value="">Select Department</option>
+                    {deptList.map(([code, d]) => (
+                      <option key={code} value={code}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label">Phone</label>
+                  <input
+                    className="form-input"
+                    placeholder="+250..."
+                    value={form.phone || ""}
+                    onChange={(e) => setF("phone", e.target.value)}
+                  />
+                </div>
+
+                {(modal === "hod" || modal === "lecturer") && (
+                  <div style={{ gridColumn: "1/-1" }}>
+                    <label className="form-label">Staff ID</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. STF-001"
+                      value={form.staffId || ""}
+                      onChange={(e) => setF("staffId", e.target.value)}
+                    />
+                  </div>
+                )}
+
+                {modal === "student" && (
+                  <>
+                    <div>
+                      <label className="form-label">Student ID *</label>
+                      <input
+                        className="form-input"
+                        placeholder="e.g. CSC/22/001"
+                        value={form.studentId || ""}
+                        onChange={(e) => setF("studentId", e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="form-label">Year of Study</label>
+                      <select
+                        className="form-select"
+                        value={form.year || "1"}
+                        onChange={(e) => setF("year", e.target.value)}
+                      >
+                        {["1", "2", "3", "4"].map((y) => (
+                          <option key={y} value={y}>
+                            Year {y}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div style={{ gridColumn: "1/-1" }}>
+                      <label className="form-label">
+                        RFID Card UID{" "}
+                        <span
+                          style={{ color: "var(--text-muted)", fontWeight: 400 }}
+                        >
+                          — optional, can be set later
+                        </span>
+                      </label>
+                      <input
+                        className="form-input"
+                        placeholder="e.g. A3F20B1C"
+                        value={form.rfidUid || ""}
+                        onChange={(e) => setF("rfidUid", e.target.value)}
+                        style={{ fontFamily: "monospace", letterSpacing: 1 }}
+                      />
+                    </div>
+                  </>
+                )}
+              </>
+            )}
           </div>
-        </div>
-      )}
-      {/* ── Confirm Modal ── */}
-      {confirmModal && (
-        <div
-          className="modal-overlay"
-          onClick={(e) => e.target === e.currentTarget && setConfirmModal(null)}
-        >
-          <div className="modal" style={{ maxWidth: 420 }}>
+
+          <div style={{ display: "flex", gap: 4, marginTop: 24, marginBottom: 20 }}>
             <div
               style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 14,
-                marginBottom: 20,
+                height: 3,
+                flex: 1,
+                borderRadius: 99,
+                background: "var(--yellow)",
               }}
-            >
-              <div
-                style={{
-                  width: 42,
-                  height: 42,
-                  borderRadius: 12,
-                  background: confirmModal.danger
-                    ? "var(--danger-bg)"
-                    : "var(--cyan-bg)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                }}
-              >
-                <Trash2
-                  size={18}
-                  color={confirmModal.danger ? "var(--danger)" : "var(--cyan)"}
-                />
-              </div>
-              <div>
-                <h3
-                  style={{
-                    fontFamily: "var(--font-display)",
-                    fontSize: 17,
-                    fontWeight: 700,
-                    margin: 0,
-                  }}
-                >
-                  Confirm Action
-                </h3>
-                <p
-                  style={{
-                    fontSize: 13,
-                    color: "var(--text-muted)",
-                    marginTop: 4,
-                    marginBottom: 0,
-                  }}
-                >
-                  {confirmModal.message}
-                </p>
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 10 }}>
-              <button
-                className="btn btn-ghost"
-                style={{ flex: 1 }}
-                onClick={() => setConfirmModal(null)}
-              >
-                Cancel
-              </button>
-              <button
-                className={`btn ${confirmModal.danger ? "btn-danger" : "btn-primary"}`}
-                style={{ flex: 1 }}
-                onClick={() => {
-                  confirmModal.onConfirm();
-                  setConfirmModal(null);
-                }}
-              >
-                Confirm
-              </button>
-            </div>
+            />
+            <div
+              style={{
+                height: 3,
+                flex: 1,
+                borderRadius: 99,
+                background: "var(--green)",
+              }}
+            />
+            <div
+              style={{
+                height: 3,
+                flex: 1,
+                borderRadius: 99,
+                background: "var(--cyan)",
+              }}
+            />
           </div>
-        </div>
+
+          <div style={{ display: "flex", gap: 12 }}>
+            <button
+              className="btn btn-ghost"
+              style={{ flex: 1 }}
+              onClick={closeModal}
+            >
+              Cancel
+            </button>
+            <button
+              className="btn btn-primary"
+              style={{ flex: 2 }}
+              onClick={handleCreate}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <>
+                  <span className="spinner" /> Creating...
+                </>
+              ) : (
+                "Create →"
+              )}
+            </button>
+          </div>
+        </Modal>
       )}
+
+      {/* ═══ Set RFID ═══ */}
+      {rfidTarget && (
+        <Modal
+          title="Assign RFID Card"
+          subtitle={`Linking a physical card to ${rfidTarget.name}`}
+          onClose={() => setRfidTarget(null)}
+          maxWidth={430}
+        >
+          {rfidTarget.error && (
+            <div className="alert alert-error" style={{ marginBottom: 16 }}>
+              {rfidTarget.error}
+            </div>
+          )}
+          <p
+            style={{
+              fontSize: 13,
+              color: "var(--text-muted)",
+              marginBottom: 18,
+              lineHeight: 1.6,
+            }}
+          >
+            Tap the card on the RC522 reader with the Arduino Serial Monitor open
+            at 115200 baud, then copy the UID it prints.
+          </p>
+          <label className="form-label">RFID Card UID</label>
+          <input
+            className="form-input"
+            placeholder="e.g. A3F20B1C"
+            value={rfidTarget.value}
+            autoFocus
+            style={{ fontFamily: "monospace", letterSpacing: 1 }}
+            onChange={(e) =>
+              setRfidTarget((t) => ({ ...t, value: e.target.value, error: "" }))
+            }
+            onKeyDown={(e) => e.key === "Enter" && saveRfid()}
+          />
+          <div style={{ display: "flex", gap: 12, marginTop: 24 }}>
+            <button
+              className="btn btn-ghost"
+              style={{ flex: 1 }}
+              onClick={() => setRfidTarget(null)}
+            >
+              Cancel
+            </button>
+            <button
+              className="btn btn-primary"
+              style={{ flex: 2 }}
+              onClick={saveRfid}
+            >
+              Save RFID Card
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {editUser && (
+        <EditUserModal
+          user={editUser}
+          users={users}
+          departments={departments}
+          enrollments={enrollments}
+          onClose={() => setEditUser(null)}
+          onSaved={(msg) => showToast(msg)}
+        />
+      )}
+
+      <ConfirmDialog dialog={confirm} onClose={() => setConfirm(null)} />
+      <Toast toast={toast} />
+    </DashboardShell>
+  );
+}
+
+function ChartEmpty({ message }) {
+  return (
+    <div
+      style={{
+        height: 210,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        color: "var(--text-muted)",
+        fontSize: 13,
+      }}
+    >
+      {message}
     </div>
   );
 }

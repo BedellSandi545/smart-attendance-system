@@ -1,12 +1,14 @@
 "use client";
-import { useState } from "react";
-import { auth, db } from "@/lib/firebase";
+import { Suspense, useState } from "react";
+import Image from "next/image";
+import { auth, db, secondaryAuth } from "@/lib/firebase";
 import {
   signInWithEmailAndPassword,
   sendPasswordResetEmail,
+  signOut,
 } from "firebase/auth";
 import { ref, get } from "firebase/database";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   CreditCard,
   BarChart2,
@@ -17,10 +19,38 @@ import {
   ArrowRight,
   Loader2,
   KeyRound,
+  AlertTriangle,
+  CheckCircle2,
 } from "lucide-react";
+import { friendlyError } from "@/lib/errors";
 
-export default function LoginPage() {
+const ROUTES = {
+  systemAdmin: "/dashboard/admin",
+  hod: "/dashboard/hod",
+  lecturer: "/dashboard/lecturer",
+  student: "/dashboard/student",
+};
+
+/** Explanations for redirects sent here by the dashboard auth guards. */
+const REDIRECT_REASONS = {
+  deactivated:
+    "Your account has been deactivated. Please contact your system administrator.",
+  "no-profile":
+    "Your account is not fully configured yet. Please contact your system administrator.",
+};
+
+export default function LoginPageRoute() {
+  // useSearchParams() needs a Suspense boundary during prerendering.
+  return (
+    <Suspense fallback={<div className="login-page" />}>
+      <LoginPage />
+    </Suspense>
+  );
+}
+
+function LoginPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -33,47 +63,56 @@ export default function LoginPage() {
   const [resetErr, setResetErr] = useState("");
   const [resetLoading, setResetLoading] = useState(false);
 
+  /* A dashboard guard may have bounced the user back here — say why. */
+  const redirectNotice = REDIRECT_REASONS[searchParams.get("reason")] || "";
+  const visibleError = error || redirectNotice;
+
   /* ── Login ── */
   const handleLogin = async () => {
     setError("");
     setSuccess("");
-    if (!email || !password) {
+
+    if (!email.trim() || !password) {
       setError("Please enter your email and password.");
       return;
     }
+
     setLoading(true);
     try {
-      const cred = await signInWithEmailAndPassword(auth, email, password);
-      const snap = await get(ref(db, `/Users/${cred.user.uid}/role`));
+      const cred = await signInWithEmailAndPassword(
+        auth,
+        email.trim(),
+        password,
+      );
+
+      const snap = await get(ref(db, `/Users/${cred.user.uid}`));
       if (!snap.exists()) {
-        setError("Account not configured. Contact your system administrator.");
-        setLoading(false);
-        return;
+        await signOut(auth);
+        throw new Error(
+          "Account not configured. Contact your system administrator.",
+        );
       }
-      const routes = {
-        systemAdmin: "/dashboard/admin",
-        hod: "/dashboard/hod",
-        lecturer: "/dashboard/lecturer",
-        student: "/dashboard/student",
-      };
-      const route = routes[snap.val()];
-      if (route) {
-        setSuccess("Login successful! Redirecting...");
-        router.push(route);
-      } else {
-        setError("Unknown role. Contact your administrator.");
-        setLoading(false);
+
+      const profile = snap.val();
+
+      if (profile.active === false) {
+        await signOut(auth);
+        throw new Error(REDIRECT_REASONS.deactivated);
       }
+
+      const route = ROUTES[profile.role];
+      if (!route) {
+        await signOut(auth);
+        throw new Error(
+          "Your account has no valid role assigned. Contact your administrator.",
+        );
+      }
+
+      setSuccess("Login successful! Redirecting...");
+      router.push(route);
     } catch (err) {
       setLoading(false);
-      const msgs = {
-        "auth/user-not-found": "No account found with this email.",
-        "auth/wrong-password": "Incorrect password. Please try again.",
-        "auth/invalid-email": "Please enter a valid email address.",
-        "auth/too-many-requests": "Too many attempts. Try again later.",
-        "auth/invalid-credential": "Invalid email or password.",
-      };
-      setError(msgs[err.code] || "Login failed. Please try again.");
+      setError(friendlyError(err, "Login failed. Please try again."));
     }
   };
 
@@ -81,17 +120,23 @@ export default function LoginPage() {
   const handleReset = async () => {
     setResetErr("");
     setResetMsg("");
-    if (!resetEmail) {
+
+    if (!resetEmail.trim()) {
       setResetErr("Please enter your email address.");
       return;
     }
+
     setResetLoading(true);
     try {
-      await sendPasswordResetEmail(auth, resetEmail);
+      // Uses the secondary app so an in-flight reset never disturbs a session.
+      await sendPasswordResetEmail(secondaryAuth, resetEmail.trim());
       setResetMsg("Reset link sent! Check your email inbox.");
-    } catch {
+    } catch (err) {
       setResetErr(
-        "Could not send reset email. Check the address and try again.",
+        friendlyError(
+          err,
+          "Could not send the reset email. Check the address and try again.",
+        ),
       );
     } finally {
       setResetLoading(false);
@@ -106,27 +151,9 @@ export default function LoginPage() {
   ];
 
   return (
-    <div
-      style={{
-        display: "flex",
-        minHeight: "100vh",
-        background: "var(--bg)",
-        fontFamily: "var(--font-body)",
-      }}
-    >
+    <div className="login-page">
       {/* ── Left panel ── */}
-      <div
-        className="hidden lg:flex"
-        style={{
-          width: "44%",
-          flexDirection: "column",
-          justifyContent: "space-between",
-          padding: "52px 56px",
-          background: "var(--sidebar-bg)",
-          position: "relative",
-          overflow: "hidden",
-        }}
-      >
+      <div className="login-aside hidden lg:flex">
         {/* Ambient blobs */}
         <div
           style={{
@@ -179,6 +206,7 @@ export default function LoginPage() {
             display: "flex",
             alignItems: "center",
             gap: 14,
+            flexShrink: 0,
           }}
         >
           <div
@@ -193,10 +221,13 @@ export default function LoginPage() {
               flexShrink: 0,
             }}
           >
-            <img
+            <Image
               src="/LOGO-ULK.png"
               alt="ULK"
-              style={{ width: 34, height: 34, objectFit: "contain" }}
+              width={34}
+              height={34}
+              priority
+              style={{ objectFit: "contain" }}
             />
           </div>
           <div>
@@ -224,18 +255,17 @@ export default function LoginPage() {
         </div>
 
         {/* Centre content */}
-        <div style={{ position: "relative", zIndex: 1 }}>
+        <div style={{ position: "relative", zIndex: 1, minHeight: 0 }}>
           <div
             style={{
               display: "inline-flex",
               alignItems: "center",
               gap: 8,
-              padding: "6px 14px",
+              padding: "5px 13px",
               borderRadius: 20,
               background: "rgba(252,243,0,0.10)",
               border: "1px solid rgba(252,243,0,0.20)",
-              marginBottom: 28,
-              marginTop: 15,
+              marginBottom: "clamp(12px, 2.4vh, 26px)",
             }}
           >
             <div
@@ -258,63 +288,26 @@ export default function LoginPage() {
             </span>
           </div>
 
-          <h1
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: 42,
-              fontWeight: 800,
-              color: "#fff",
-              lineHeight: 1.15,
-              letterSpacing: "-1.5px",
-              margin: 0,
-            }}
-          >
+          <h1 className="login-headline">
             Attendance,
             <br />
             <span style={{ color: "var(--cyan)" }}>automated.</span>
           </h1>
 
-          <p
-            style={{
-              marginTop: 18,
-              fontSize: 14,
-              color: "var(--sidebar-text)",
-              lineHeight: 1.7,
-              maxWidth: 300,
-            }}
-          >
+          <p className="login-blurb">
             RFID-powered tracking with real-time dashboards for every role in
             your institution.
           </p>
 
           {/* Feature pills */}
-          <div
-            style={{
-              marginTop: 36,
-              display: "flex",
-              flexDirection: "column",
-              gap: 14,
-            }}
-          >
+          <div className="login-pills">
             {pillItems.map(({ Icon, label }) => (
               <div
                 key={label}
                 style={{ display: "flex", alignItems: "center", gap: 12 }}
               >
-                <div
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 10,
-                    background: "rgba(255,255,255,0.06)",
-                    border: "1px solid rgba(255,255,255,0.08)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    flexShrink: 0,
-                  }}
-                >
-                  <Icon size={16} color="var(--cyan)" />
+                <div className="login-pill-icon">
+                  <Icon size={15} color="var(--cyan)" />
                 </div>
                 <span
                   style={{
@@ -338,7 +331,7 @@ export default function LoginPage() {
             display: "flex",
             gap: 8,
             flexWrap: "wrap",
-            marginTop: 15,
+            flexShrink: 0,
           }}
         >
           {["System Admin", "HOD", "Lecturer", "Student"].map((r) => (
@@ -360,27 +353,23 @@ export default function LoginPage() {
       </div>
 
       {/* ── Right panel ── */}
-      <div
-        style={{
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "center",
-          alignItems: "center",
-          padding: "48px 24px",
-          background: "var(--bg)",
-        }}
-      >
-        <div className="fade-in" style={{ width: "100%", maxWidth: 400 }}>
+      <div className="login-main">
+        <div className="fade-in login-card">
           {/* Mobile logo */}
           <div
             className="flex lg:hidden"
-            style={{ alignItems: "center", gap: 12, marginBottom: 36 }}
+            style={{
+              alignItems: "center",
+              gap: 12,
+              marginBottom: "clamp(16px, 3vh, 32px)",
+            }}
           >
-            <img
+            <Image
               src="/LOGO-ULK.png"
               alt="ULK"
-              style={{ width: 36, height: 36, objectFit: "contain" }}
+              width={36}
+              height={36}
+              style={{ objectFit: "contain" }}
             />
             <div>
               <div
@@ -400,7 +389,7 @@ export default function LoginPage() {
           </div>
 
           {/* Heading */}
-          <div style={{ marginBottom: 32 }}>
+          <div className="login-heading-block">
             <h2
               style={{
                 fontFamily: "var(--font-display)",
@@ -413,45 +402,39 @@ export default function LoginPage() {
             >
               Sign in
             </h2>
-            <p
-              style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 6 }}
-            >
+            <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 6 }}>
               Enter your credentials to access your dashboard
             </p>
           </div>
 
           {/* Alerts */}
-          {error && (
+          {visibleError && (
             <div
               className="alert alert-error"
-              style={{
-                marginBottom: 20,
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-              }}
+              role="alert"
+              style={{ marginBottom: 16, alignItems: "center" }}
             >
-              <ShieldCheck size={15} style={{ flexShrink: 0 }} /> {error}
+              <AlertTriangle size={15} style={{ flexShrink: 0 }} />{" "}
+              {visibleError}
             </div>
           )}
           {success && (
             <div
               className="alert alert-success"
-              style={{
-                marginBottom: 20,
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-              }}
+              role="status"
+              style={{ marginBottom: 16, alignItems: "center" }}
             >
-              <ShieldCheck size={15} style={{ flexShrink: 0 }} /> {success}
+              <CheckCircle2 size={15} style={{ flexShrink: 0 }} /> {success}
             </div>
           )}
 
           {/* Email field */}
-          <div style={{ marginBottom: 16 }}>
-            <label className="form-label">Email Address</label>
+          <div className="login-field">
+            <label className="form-label" htmlFor="login-email">
+              Email Address
+            </label>
             <input
+              id="login-email"
               type="email"
               className="form-input"
               placeholder="you@ulk.ac.rw"
@@ -459,14 +442,18 @@ export default function LoginPage() {
               onChange={(e) => setEmail(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleLogin()}
               autoComplete="email"
+              disabled={loading}
             />
           </div>
 
           {/* Password field */}
-          <div style={{ marginBottom: 12 }}>
-            <label className="form-label">Password</label>
+          <div style={{ marginBottom: 10 }}>
+            <label className="form-label" htmlFor="login-password">
+              Password
+            </label>
             <div style={{ position: "relative" }}>
               <input
+                id="login-password"
                 type={showPassword ? "text" : "password"}
                 className="form-input"
                 placeholder="••••••••"
@@ -474,11 +461,13 @@ export default function LoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleLogin()}
                 autoComplete="current-password"
+                disabled={loading}
                 style={{ paddingRight: 44 }}
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
                 style={{
                   position: "absolute",
                   right: 13,
@@ -500,7 +489,12 @@ export default function LoginPage() {
           </div>
 
           {/* Forgot password */}
-          <div style={{ textAlign: "right", marginBottom: 24 }}>
+          <div
+            style={{
+              textAlign: "right",
+              marginBottom: "clamp(12px, 2.2vh, 22px)",
+            }}
+          >
             <button
               onClick={() => {
                 setShowForgot(true);
@@ -535,7 +529,11 @@ export default function LoginPage() {
           >
             {loading ? (
               <>
-                <Loader2 size={16} className="animate-spin" /> Signing in...
+                <Loader2
+                  size={16}
+                  style={{ animation: "spin 0.7s linear infinite" }}
+                />{" "}
+                Signing in...
               </>
             ) : (
               <>
@@ -550,7 +548,7 @@ export default function LoginPage() {
               display: "flex",
               alignItems: "center",
               gap: 12,
-              margin: "28px 0 0",
+              marginTop: "clamp(14px, 2.8vh, 28px)",
             }}
           >
             <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
@@ -621,8 +619,11 @@ export default function LoginPage() {
             </div>
 
             <div style={{ margin: "20px 0" }}>
-              <label className="form-label">Email Address</label>
+              <label className="form-label" htmlFor="reset-email">
+                Email Address
+              </label>
               <input
+                id="reset-email"
                 type="email"
                 className="form-input"
                 placeholder="you@ulk.ac.rw"
@@ -635,12 +636,12 @@ export default function LoginPage() {
 
             {resetErr && (
               <div className="alert alert-error" style={{ marginBottom: 16 }}>
-                ⚠ {resetErr}
+                <AlertTriangle size={15} style={{ flexShrink: 0 }} /> {resetErr}
               </div>
             )}
             {resetMsg && (
               <div className="alert alert-success" style={{ marginBottom: 16 }}>
-                ✓ {resetMsg}
+                <CheckCircle2 size={15} style={{ flexShrink: 0 }} /> {resetMsg}
               </div>
             )}
 
@@ -650,7 +651,7 @@ export default function LoginPage() {
                 style={{ flex: 1 }}
                 onClick={() => setShowForgot(false)}
               >
-                Cancel
+                Close
               </button>
               <button
                 className="btn btn-cyan"

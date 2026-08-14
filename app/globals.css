@@ -549,6 +549,19 @@ h6 {
   animation: fadeIn 0.3s ease forwards;
 }
 
+/* Live indicator dot */
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.82);
+  }
+}
+
 /* Spinner */
 .spinner {
   display: inline-block;
@@ -592,6 +605,46 @@ h6 {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+/* Padding for the scrollable area under the topbar */
+.page-body {
+  padding: 32px;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Two-up chart row: wide chart + companion donut */
+.chart-grid {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+/* Detail-page field tiles */
+.field-grid {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.field-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.field-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* Rows that navigate to a detail page */
+.data-table tbody tr.row-link {
+  cursor: pointer;
+}
+
+/* Keep action buttons inside a table cell tidy */
+.row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 /* Mobile sidebar overlay backdrop */
@@ -648,8 +701,104 @@ h6 {
   grid-template-columns: repeat(2, 1fr);
 }
 
+/* ── Login page ───────────────────────────────────────────
+   Pinned to the viewport so the page itself can never scroll.
+   All spacing scales with viewport height so the whole form and
+   the marketing panel stay visible on short laptop screens. */
+.login-page {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.login-aside {
+  width: 44%;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: clamp(12px, 2vh, 28px);
+  padding: clamp(20px, 3.6vh, 50px) clamp(26px, 3.4vw, 54px);
+  background: var(--sidebar-bg);
+  position: relative;
+  overflow: hidden;
+}
+
+.login-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: clamp(20px, 4vh, 48px) 24px;
+  background: var(--bg);
+  min-width: 0;
+  /* Safety valve for extremely short windows only — at any normal
+     height the content fits and no scrollbar appears. */
+  overflow-y: auto;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 400px;
+}
+
+.login-headline {
+  font-family: var(--font-display);
+  font-size: clamp(28px, 4.4vh, 42px);
+  font-weight: 800;
+  color: #fff;
+  line-height: 1.14;
+  letter-spacing: -1.4px;
+  margin: 0;
+}
+
+.login-blurb {
+  margin-top: clamp(8px, 1.6vh, 18px);
+  font-size: clamp(12px, 1.5vh, 14px);
+  color: var(--sidebar-text);
+  line-height: 1.6;
+  max-width: 300px;
+}
+
+.login-pills {
+  margin-top: clamp(14px, 3.2vh, 34px);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(7px, 1.4vh, 14px);
+}
+
+.login-pill-icon {
+  width: clamp(28px, 3.4vh, 34px);
+  height: clamp(28px, 3.4vh, 34px);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.login-heading-block {
+  margin-bottom: clamp(14px, 2.6vh, 30px);
+}
+
+.login-field {
+  margin-bottom: clamp(10px, 1.6vh, 16px);
+}
+
 /* ── Tablet: ≤ 1024px ── */
 @media (max-width: 1024px) {
+  .page-body {
+    padding: 24px 20px;
+  }
+  .chart-grid {
+    grid-template-columns: 1fr;
+  }
+  .field-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .sidebar {
     transform: translateX(-100%);
     transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
@@ -681,6 +830,15 @@ h6 {
     grid-template-columns: 1fr;
   }
 
+  .page-body {
+    padding: 18px 14px;
+  }
+
+  .field-grid-2,
+  .field-grid-3 {
+    grid-template-columns: 1fr;
+  }
+
   .modal {
     padding: 20px 16px;
     border-radius: var(--radius-lg);
@@ -695,6 +853,11 @@ h6 {
 
   .topbar-actions {
     gap: 8px;
+  }
+
+  /* Keep the topbar usable on phones — the avatar alone identifies the user */
+  .profile-name {
+    display: none;
   }
 
   .btn-lg {
