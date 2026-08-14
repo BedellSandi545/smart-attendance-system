@@ -53,7 +53,7 @@ ULK SSAS is a full-stack web application that automates student attendance track
 | Language             | JavaScript (JSX)             | ES2022+ | Application logic              |
 | Styling              | Tailwind CSS + Inline Styles | 4.x     | Responsive layout and theming  |
 | Icons                | lucide-react                 | 1.17.0  | Professional icon library      |
-| Charts               | Recharts                     | 2.x     | Real-time data visualization   |
+| Charts               | Recharts                     | 3.x     | Real-time data visualization   |
 | Database             | Firebase Realtime Database   | v12     | Cloud NoSQL real-time sync     |
 | Authentication       | Firebase Auth                | v12     | User identity and sessions     |
 | Server-side Auth     | Firebase Admin SDK           | v13     | Privileged server operations   |
@@ -237,19 +237,27 @@ Student  (personal scope)
 
 - Create, edit, deactivate, and permanently delete user accounts for HODs, Lecturers, and Students
 - Delete Firebase Auth accounts (via server-side Admin SDK API route)
-- Assign RFID card UIDs to student accounts
+- Assign and re-assign RFID card UIDs to student accounts
 - Manage departments (create, edit, delete)
-- Manage physical rooms/classrooms
+- Manage physical rooms/classrooms (create, edit, delete)
 - View system-wide analytics: total users, role distribution, department stats
 - Reset passwords via email for any user
 - Toggle active/inactive status for any account
 - View charts: user role distribution, users per department, account activity
+- **Notifications panel** listing everything that needs attention: students with no
+  Student ID or no RFID card, one card assigned to two students, departments with
+  no HOD, courses with no lecturer, deactivated accounts, and students who have
+  fallen below the exam-eligibility threshold
+- **Detail pages** for every user, department and room, reached by clicking a row
 
 **Key Technical Notes**:
 
 - Uses `secondaryAuth` (a second Firebase app instance) to create user accounts without logging the admin out
-- Delete operations use `/api/delete-user` Next.js API route with Firebase Admin SDK for full Auth + DB cleanup
+- Delete operations use `/api/delete-user` Next.js API route with Firebase Admin SDK for full Auth + DB cleanup, including every `/Enrollments` entry belonging to the deleted student
 - Requires `.env.local` with `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`
+- Referential-integrity guards: a department cannot be deleted while users, courses or rooms still reference it, and a room cannot be deleted while a course is scheduled in it
+- Uniqueness guards: Student IDs and RFID card UIDs are checked for collisions before being saved
+- A student's `studentId` is locked once they hold enrollments, because it is the database key under `/Enrollments`
 
 ### 3.3 Head of Department (HOD)
 
@@ -257,19 +265,24 @@ Student  (personal scope)
 
 **Capabilities**:
 
-- Create and manage courses within their department
+- Create and fully edit courses within their department (name, code, lecturer, dates, times, class days, room, enrollment key)
 - Assign and reassign lecturers to courses
 - Extend course end dates
+- Assign a room to a course, chosen from the rooms the administrator registered
 - View all lecturers and students in their department
-- View per-course attendance reports with charts
+- View per-course attendance reports with charts (attendance per session, eligibility breakdown)
 - View enrollment breakdowns (eligible vs. ineligible students)
-- View student profiles and attendance history
+- View student profiles and full session-by-session attendance history
+- View lecturer profiles and their assigned courses
 - Generate enrollment keys for new courses
+- Export department, course and eligibility reports as CSV
+- Receive notifications: courses with no lecturer, courses past their start or end date, students below the eligibility threshold, students with no RFID card
 
 **Key Technical Notes**:
 
-- Data is filtered by `currentUser.department` — HOD only sees courses, lecturers, and students belonging to their department
-- Course creation automatically generates a random alphanumeric enrollment key
+- Data is filtered by `currentUser.department` — HOD only sees courses, lecturers, and students belonging to their department; detail pages re-check department scope so a hand-typed URL cannot leak another department's data
+- Course creation automatically generates a random alphanumeric enrollment key, validated for uniqueness across all courses
+- Deleting a course also removes its enrollments, class sessions and attendance records, so no orphaned data remains
 
 ### 3.4 Lecturer
 
@@ -284,7 +297,13 @@ Student  (personal scope)
 - Run live RFID scanning sessions — students scan cards, system marks present in real-time
 - Extend course end dates
 - View real-time reports: average attendance, eligible/ineligible counts, per-student breakdown
-- View charts: enrollment stats per course, eligibility distribution
+- View charts: enrollment stats per course, eligibility distribution, present/absent per session
+- See a live "not yet scanned" list during a session, so nobody is missed before it is closed
+- Open any past session and **manually correct** a record when a card would not read — the
+  correction is flagged as manual and the student's percentage and eligibility are
+  recalculated immediately
+- Drill into one student's full record for a course, session by session
+- Export attendance, eligibility, single-session and filtered-history reports as CSV
 
 **RFID Workflow**:
 
@@ -320,6 +339,11 @@ A student must have attended at least 50% of all planned class sessions to be el
 - Enroll in courses using an enrollment key provided by their lecturer/HOD
 - View all enrolled courses with attendance percentage and eligibility status
 - See animated attendance progress rings per course
+- Open a course to see their own **session-by-session attendance history**, with the
+  exact scan time for every class they attended
+- See exactly how many more sessions they must attend to become eligible, and a
+  warning when too few sessions remain for that to still be possible
+- Download their own attendance record for a course as CSV
 - View personal profile with Student ID and RFID Card UID
 - Request password reset via email
 - View eligibility status for each course with clear visual indicators
@@ -509,31 +533,72 @@ This algorithm ensures realistic percentage movements — missing one class in a
 
 ### 5.5 Security Features
 
-- **Role-based route protection**: Each dashboard checks `role` on mount and redirects if unauthorized
-- **Server-side deletion**: Account deletion uses Firebase Admin SDK via a protected API route with ID token verification (`Authorization: Bearer {idToken}`)
+- **Role-based route protection**: every dashboard and detail page runs through the shared `useRoleGuard` hook, which verifies the signed-in user, loads their profile, and redirects anyone with the wrong role to their own dashboard
+- **Deactivated accounts are blocked**: `active: false` is enforced both at login and by the route guard, which signs the user out and explains why on the login page
+- **Department and ownership scoping**: HOD detail pages re-check `department`, and lecturer detail pages re-check `assignedLecturer`, so editing a URL by hand cannot expose another department's or lecturer's data
+- **Server-side deletion with authorisation**: `/api/delete-user` verifies the caller's ID token **and then reads their role from the database** — a valid token alone is not enough, since every signed-in student has one. Only `systemAdmin` may proceed, and an administrator cannot delete their own account
 - **Secondary Auth**: Admin uses a second Firebase app instance (`secondaryAuth`) to create users without disrupting the admin's own session
 - **No plaintext credentials**: Firebase Admin private key loaded from `.env.local`, never exposed to client
 - **Input sanitization**: RFID UIDs uppercased and trimmed; student IDs uppercased; enrollment keys validated against database
+
+### 5.7 Error Handling
+
+Every failure path is turned into a sentence the user can act on — no raw Firebase
+codes, no stack traces, and no silent failures:
+
+| Layer                     | Behaviour                                                                                                                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `lib/errors.js`           | Maps Firebase Auth codes (`auth/wrong-password`, `auth/too-many-requests`, …) and database errors (`PERMISSION_DENIED`) to plain English |
+| Forms and modals          | Validation failures appear inline, above the fields, before anything is written                                                     |
+| Actions                   | Success and failure both raise a toast; destructive actions are confirmed first through a typed confirmation dialog                  |
+| Realtime listeners        | `useRealtime` surfaces listener errors as a dismissible banner with a retry, instead of leaving an empty table with no explanation   |
+| API routes                | Structured JSON errors with correct status codes (401 unauthenticated, 403 wrong role, 400 bad request, 503 missing configuration)   |
+| Uncaught runtime errors   | `app/error.jsx` catches them per route; `app/global-error.jsx` is the last-resort boundary                                           |
+| Missing records           | Detail pages show a clear "not found" state with a route back, rather than crashing on undefined data                                |
 
 ### 5.6 CSS Design System
 
 The application uses CSS custom properties (variables) for consistent theming:
 
+The palette is a light working surface with bold ULK-flavoured accents, and a
+dark sidebar retained for contrast:
+
 ```css
 :root {
-  --bg: #0a0a0f; /* Page background */
-  --surface: #12121a; /* Card/panel background */
-  --surface-alt: #1a1a26; /* Elevated surface */
-  --border: #2a2a3a; /* Border color */
-  --cyan: #48cae4; /* Primary accent */
-  --cyan-dark: #0096c7;
-  --green: #38b000; /* Success/present */
-  --yellow: #fcf300; /* Warning/pending */
-  --danger: #e63946; /* Error/absent */
-  --text: #e8eaf6; /* Primary text */
-  --text-muted: #8892b0; /* Secondary text */
+  /* Brand accents */
+  --yellow: #fcf300; /* Warning / pending / admin accent */
+  --green: #38b000; /* Success / present / HOD accent */
+  --cyan: #48cae4; /* Primary action / lecturer & student accent */
+  --danger: #e63946; /* Error / absent / ineligible */
+
+  /* Neutrals — light theme */
+  --bg: #f8f9fa; /* Page background */
+  --surface: #ffffff; /* Card/panel background */
+  --surface-alt: #f1f3f5; /* Elevated / inset surface */
+  --border: #e2e8f0; /* Border color */
+
+  /* Text */
+  --text: #0f172a; /* Primary text */
+  --text-muted: #475569; /* Secondary text */
+  --text-faint: #94a3b8; /* Tertiary text */
+
+  /* Sidebar (kept dark for contrast against the light content area) */
+  --sidebar-bg: #0f172a;
+  --sidebar-text: #94a3b8;
+  --sidebar-active: #fcf300;
+
+  /* Typography */
+  --font-display: "Bricolage Grotesque", sans-serif;
+  --font-body: "DM Sans", sans-serif;
 }
 ```
+
+Each accent also has `-dark`, `-light` and `-bg` variants (e.g. `--green-dark`,
+`--green-light`, `--green-bg`) so badges, alerts and field tiles can be built
+from tokens rather than hard-coded colours. Every role is given one accent —
+yellow for the administrator, green for the HOD, cyan for lecturers and
+students — which is applied consistently to the sidebar brand mark, avatars and
+the account menu.
 
 ---
 
@@ -542,27 +607,67 @@ The application uses CSS custom properties (variables) for consistent theming:
 ```
 smart_attendance_system_dashboard/
 ├── app/
-│   ├── globals.css              # Global CSS variables and base styles
-│   ├── layout.jsx               # Root layout: fonts, metadata
-│   ├── page.jsx                 # Login page (/)
-│   ├── not-found.jsx            # Custom 404 page
+│   ├── globals.css                          # Design system: CSS variables, components, responsive rules
+│   ├── layout.jsx                           # Root layout: fonts, metadata
+│   ├── page.jsx                             # Login page (/) — fixed to the viewport, never scrolls
+│   ├── not-found.jsx                        # Custom 404 page
+│   ├── error.jsx                            # Route-level error boundary (uncaught runtime errors)
+│   ├── global-error.jsx                     # Root error boundary (renders its own <html>/<body>)
+│   ├── api/
+│   │   └── delete-user/route.js             # POST /api/delete-user — Admin SDK account + data deletion
 │   └── dashboard/
-│       ├── admin/page.jsx       # Admin dashboard (/dashboard/admin)
-│       ├── hod/page.jsx         # HOD dashboard (/dashboard/hod)
-│       ├── lecturer/page.jsx    # Lecturer dashboard (/dashboard/lecturer)
-│       └── student/page.jsx     # Student dashboard (/dashboard/student)
-├── app/api/
-│   └── delete-user/route.js     # POST /api/delete-user — Firebase Admin account deletion
+│       ├── admin/
+│       │   ├── page.jsx                     # Admin dashboard (panels via ?panel=)
+│       │   ├── users/[uid]/page.jsx         # User detail: profile, enrollments, session history
+│       │   ├── departments/[code]/page.jsx  # Department detail: staff, courses, rooms
+│       │   └── rooms/[roomId]/page.jsx      # Room detail: scheduled courses, capacity warnings
+│       ├── hod/
+│       │   ├── page.jsx                     # HOD dashboard
+│       │   ├── courses/[courseId]/page.jsx  # Course detail: charts, roster, session history
+│       │   ├── students/[uid]/page.jsx      # Student profile + per-course attendance history
+│       │   └── lecturers/[uid]/page.jsx     # Lecturer profile + assigned courses
+│       ├── lecturer/
+│       │   ├── page.jsx                     # Lecturer dashboard (incl. RFID scanning panel)
+│       │   └── courses/[courseId]/
+│       │       ├── page.jsx                 # Course detail + session control
+│       │       ├── sessions/[sessionId]/page.jsx   # Session register + manual correction
+│       │       └── students/[uid]/page.jsx  # One student's record for that course
+│       └── student/
+│           ├── page.jsx                     # Student dashboard
+│           └── courses/[courseId]/page.jsx  # Own attendance record, session by session
+├── components/
+│   ├── DashboardShell.jsx                   # Sidebar + topbar + account menu (shared chrome)
+│   ├── ui.jsx                               # Badges, stat cards, fields, modals, toasts, empty states
+│   ├── EditUserModal.jsx                    # Edit an HOD / lecturer / student account
+│   └── CourseFormModal.jsx                  # Create or edit a course (shared validation)
+├── hooks/
+│   ├── useRoleGuard.js                      # Auth + role + active-account guard for every dashboard
+│   └── useRealtime.js                       # Multi-path onValue subscription with error surfacing
 ├── lib/
-│   ├── firebase.js              # Firebase client SDK init + secondaryAuth
-│   └── firebaseAdmin.js         # Firebase Admin SDK (lazy init to avoid build-time crash)
+│   ├── firebase.js                          # Firebase client SDK init + secondaryAuth
+│   ├── firebaseAdmin.js                     # Firebase Admin SDK (lazy init, Auth + Database)
+│   ├── attendance.js                        # calcTotalPlanned, eligibility, session/course statistics
+│   ├── session.js                           # Start / finalise / correct a class session
+│   ├── errors.js                            # Firebase error code → human-readable message
+│   ├── csv.js                               # CSV report generation and download
+│   └── nav.js                               # Sidebar navigation config per role
 ├── public/
-│   └── LOGO-ULK.png             # ULK University logo
-├── .env.local                   # Firebase Admin credentials (NOT committed to git)
-├── next.config.mjs              # Next.js configuration
-├── package.json                 # Dependencies
-└── AGENTS.md / CLAUDE.md        # AI agent instructions for this codebase
+│   └── LOGO-ULK.png                         # ULK University logo
+├── .env.local                               # Firebase Admin credentials (NOT committed to git)
+├── next.config.mjs                          # Next.js configuration
+├── package.json                             # Dependencies
+└── AGENTS.md / CLAUDE.md                    # AI agent instructions for this codebase
 ```
+
+### 6.1 Navigation Model
+
+The four dashboard index pages render their panels from a `?panel=` query
+parameter (`/dashboard/admin?panel=students`). Detail pages are real routes, so
+every record — a user, a department, a room, a course, a session, one student's
+record inside one course — has its own shareable, bookmarkable URL, and the
+browser Back button behaves as users expect. `DashboardShell` renders the same
+sidebar and topbar on both, so moving from a table into a detail page never
+feels like leaving the application.
 
 ---
 
@@ -692,6 +797,11 @@ ULK SSAS successfully delivers an automated, RFID-based attendance system for Un
 | Real-time charts and analytics | ✅ Achieved |
 | Secure multi-user authentication | ✅ Achieved |
 | Hardware (ESP8266 + RC522) integration | ✅ Achieved |
+| Per-record detail pages for every entity | ✅ Achieved |
+| Notification / early-warning system for all stakeholders | ✅ Achieved |
+| Manual attendance correction when a card fails to read | ✅ Achieved |
+| CSV export of attendance, eligibility and history reports | ✅ Achieved |
+| Comprehensive, user-facing error handling | ✅ Achieved |
 
 **5.3 Limitations**
 
@@ -707,7 +817,7 @@ ULK SSAS successfully delivers an automated, RFID-based attendance system for Un
 3. **Offline Mode**: Implement Progressive Web App (PWA) with IndexedDB offline caching + sync
 4. **SMS Notifications**: Integrate Africa's Talking or Twilio to send SMS alerts when student falls below 75% threshold
 5. **Facial Recognition**: Add OpenCV-based face detection as secondary verification layer
-6. **Export Features**: Generate PDF reports and Excel spreadsheets for end-of-semester submissions
+6. **PDF Reports**: CSV export is implemented for attendance, eligibility, single sessions and filtered history; generating signed PDF registers for end-of-semester submission remains future work
 7. **Multi-Campus**: Extend to support multiple ULK campuses with campus-level admin role
 8. **Room-Based Readers**: Assign RFID readers to specific rooms; auto-detect which course is in session
 

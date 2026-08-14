@@ -1,4 +1,5 @@
 "use client";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
@@ -108,10 +109,12 @@ export default function NotFound() {
               boxShadow: "0 8px 32px rgba(0,0,0,0.3)",
             }}
           >
-            <img
+            <Image
               src="/LOGO-ULK.png"
               alt="ULK"
-              style={{ width: 56, height: 56, objectFit: "contain" }}
+              width={56}
+              height={56}
+              style={{ objectFit: "contain" }}
             />
           </div>
         </div>
@@ -304,10 +307,12 @@ export default function NotFound() {
               marginBottom: 6,
             }}
           >
-            <img
+            <Image
               src="/LOGO-ULK.png"
               alt="ULK"
-              style={{ width: 20, height: 20, objectFit: "contain" }}
+              width={20}
+              height={20}
+              style={{ objectFit: "contain" }}
             />
             <span
               style={{

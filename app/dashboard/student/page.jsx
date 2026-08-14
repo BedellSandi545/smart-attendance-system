@@ -1,2228 +1,1273 @@
 "use client";
-import { useState, useEffect } from "react";
-import { auth, db } from "@/lib/firebase";
+
+import { Suspense, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { get, ref, set } from "firebase/database";
 import {
-  signOut,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-} from "firebase/auth";
-import { ref, get, onValue, set } from "firebase/database";
-import { useRouter } from "next/navigation";
-import {
-  LayoutDashboard,
-  BookOpen,
-  PlusCircle,
-  User,
-  LogOut,
-  CreditCard,
-  TrendingUp,
-  CheckCircle2,
-  XCircle,
-  Clock,
-  Calendar,
-  ChevronRight,
-  GraduationCap,
+  Activity,
   AlertTriangle,
-  ShieldCheck,
+  BookOpen,
+  Building2,
+  Calendar,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  CreditCard,
+  Eye,
+  GraduationCap,
   KeyRound,
+  Loader2,
   Mail,
   Phone,
-  Building2,
-  Loader2,
-  RefreshCw,
-  Activity,
-  ChevronDown,
-  Menu,
+  PlusCircle,
+  ShieldCheck,
+  TrendingUp,
+  User,
+  XCircle,
 } from "lucide-react";
 import {
-  BarChart,
   Bar,
-  XAxis,
-  YAxis,
+  BarChart,
   CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
   Cell,
   Legend,
+  Pie,
+  PieChart,
   ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
 } from "recharts";
+import { db } from "@/lib/firebase";
+import { AppError, friendlyError } from "@/lib/errors";
+import {
+  ELIGIBILITY_THRESHOLD,
+  calcTotalPlanned,
+  formatDate,
+  pctColor,
+} from "@/lib/attendance";
+import { STUDENT_NAV } from "@/lib/nav";
+import { useRoleGuard } from "@/hooks/useRoleGuard";
+import { useRealtime } from "@/hooks/useRealtime";
+import DashboardShell from "@/components/DashboardShell";
+import {
+  AttendanceRing,
+  EligibilityBadge,
+  EmptyState,
+  ErrorBanner,
+  ErrorScreen,
+  Field,
+  FieldGrid,
+  LoadingScreen,
+  SectionCard,
+  StatCard,
+  StatGrid,
+  StatusBadge,
+  Toast,
+  useToast,
+} from "@/components/ui";
 
-// ── Nav items ──────────────────────────────────────────────
-const NAV = [
-  { id: "overview", Icon: LayoutDashboard, label: "Dashboard" },
-  { id: "courses", Icon: BookOpen, label: "My Courses", section: "Academic" },
-  { id: "enroll", Icon: PlusCircle, label: "Enroll in Course" },
-  { id: "profile", Icon: User, label: "My Profile", section: "Account" },
-];
+const PATHS = {
+  courses: "/Courses",
+  enrollments: "/Enrollments",
+  sessions: "/ClassSessions",
+};
 
-// ── Helpers ────────────────────────────────────────────────
-function pctColor(pct) {
-  if (pct >= 75) return "var(--green)";
-  if (pct >= 50) return "var(--yellow-dark)";
-  return "var(--danger)";
-}
+const PANEL_IDS = STUDENT_NAV.map((n) => n.id);
 
-function StatusBadge({ status }) {
-  const map = {
-    pending: { cls: "badge-yellow", label: "Pending" },
-    active: { cls: "badge-green", label: "Active" },
-    ended: { cls: "badge-gray", label: "Ended" },
-  };
-  const s = map[status] || { cls: "badge-gray", label: status || "Unknown" };
-  return <span className={`badge ${s.cls}`}>{s.label}</span>;
-}
+const PANEL_META = {
+  overview: { title: "Student Dashboard", sub: "Your attendance at a glance" },
+  courses: { title: "My Courses", sub: "Your enrolled courses and attendance" },
+  enroll: { title: "Enroll in Course", sub: "Join a course with an enrollment key" },
+  profile: { title: "My Profile", sub: "Your account information" },
+};
 
-// Circular progress ring
-function AttendanceRing({ pct }) {
-  const r = 28;
-  const circ = 2 * Math.PI * r;
-  const fill = (pct / 100) * circ;
-  const color = pctColor(pct);
+const CHART_TOOLTIP = {
+  background: "var(--surface)",
+  border: "1px solid var(--border)",
+  borderRadius: 8,
+  fontSize: 12,
+  color: "var(--text)",
+};
+
+export default function StudentDashboardRoute() {
   return (
-    <div style={{ position: "relative", width: 72, height: 72, flexShrink: 0 }}>
-      <svg
-        width={72}
-        height={72}
-        style={{
-          transform: "rotate(-90deg)",
-          position: "absolute",
-          top: 0,
-          left: 0,
-        }}
-      >
-        <circle
-          cx={36}
-          cy={36}
-          r={r}
-          fill="none"
-          stroke="var(--border)"
-          strokeWidth={5}
-        />
-        <circle
-          cx={36}
-          cy={36}
-          r={r}
-          fill="none"
-          stroke={color}
-          strokeWidth={5}
-          strokeDasharray={`${fill} ${circ}`}
-          strokeLinecap="round"
-          style={{ transition: "stroke-dasharray 0.7s ease" }}
-        />
-      </svg>
-      <div
-        style={{
-          position: "absolute",
-          inset: 0,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          flexDirection: "column",
-        }}
-      >
-        <span
-          style={{
-            fontSize: 13,
-            fontWeight: 800,
-            color,
-            fontFamily: "var(--font-display)",
-            lineHeight: 1,
-          }}
-        >
-          {pct}%
-        </span>
-      </div>
-    </div>
+    <Suspense
+      fallback={
+        <LoadingScreen message="Loading your dashboard..." color="var(--cyan)" />
+      }
+    >
+      <StudentDashboard />
+    </Suspense>
   );
 }
 
-export default function StudentDashboard() {
+function StudentDashboard() {
   const router = useRouter();
-
-  const [currentUser, setCurrentUser] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
-
-  // Data
-  const [courses, setCourses] = useState({});
-  const [enrollments, setEnrollments] = useState({}); // keyed by courseId
-
-  // UI
-  const [activePanel, setActivePanel] = useState("overview");
-  const [toast, setToast] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [enrollKey, setEnrollKey] = useState("");
-  const [showProfile, setShowProfile] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  // Password reset
-  const [resetSent, setResetSent] = useState(false);
-  const [resetLoading, setResetLoading] = useState(false);
-
-  // ── Auth guard ────────────────────────────────────────────
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        router.push("/");
-        return;
-      }
-      const snap = await get(ref(db, `/Users/${user.uid}`));
-      if (!snap.exists() || snap.val().role !== "student") {
-        router.push("/");
-        return;
-      }
-      setCurrentUser({ uid: user.uid, ...snap.val() });
-      setAuthLoading(false);
-    });
-    return () => unsub();
-  }, [router]);
-
-  // ── Real-time data ─────────────────────────────────────────
-  useEffect(() => {
-    if (authLoading || !currentUser) return;
-
-    const studentId = currentUser.studentId;
-    const dept = currentUser.department;
-
-    // Courses filtered by student's department
-    const unsubCourses = onValue(ref(db, "/Courses"), (snap) => {
-      const all = snap.val() || {};
-      const deptCourses = {};
-      Object.entries(all).forEach(([id, c]) => {
-        if (c.department === dept) deptCourses[id] = c;
-      });
-      setCourses(deptCourses);
-    });
-
-    // Enrollments for this student
-    const unsubEnroll = onValue(ref(db, "/Enrollments"), (snap) => {
-      const all = snap.val() || {};
-      const mine = {};
-      Object.entries(all).forEach(([courseId, students]) => {
-        if (students[studentId]) mine[courseId] = students[studentId];
-      });
-      setEnrollments(mine);
-    });
-
-    return () => {
-      unsubCourses();
-      unsubEnroll();
-    };
-  }, [authLoading, currentUser]);
-
-  // ── Toast ──────────────────────────────────────────────────
-  const showToast = (msg, type = "success") => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 4000);
-  };
-
-  // ── Derived ────────────────────────────────────────────────
-  // Courses this student is enrolled in
-  const enrolledCourseIds = Object.keys(enrollments);
-  const enrolledCourses = enrolledCourseIds
-    .map((id) => ({ id, course: courses[id], enroll: enrollments[id] }))
-    .filter((e) => e.course); // guard for deleted courses
-
-  const activeCourses = enrolledCourses.filter(
-    (e) => e.course.status === "active",
+  const searchParams = useSearchParams();
+  const guard = useRoleGuard("student");
+  const { data, error, clearError } = useRealtime(
+    PATHS,
+    guard.status === "ready",
   );
-  const eligibleCount = enrolledCourses.filter(
+
+  const { toast, showToast } = useToast();
+  const [enrollKey, setEnrollKey] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [enrollError, setEnrollError] = useState("");
+
+  const requested = searchParams.get("panel");
+  const activePanel = PANEL_IDS.includes(requested) ? requested : "overview";
+  const goPanel = (id) => router.push(`/dashboard/student?panel=${id}`);
+
+  const allCourses = useMemo(() => data.courses || {}, [data.courses]);
+  const allEnrollments = useMemo(
+    () => data.enrollments || {},
+    [data.enrollments],
+  );
+  const sessions = useMemo(() => data.sessions || {}, [data.sessions]);
+
+  const studentId = guard.user?.studentId;
+  const dept = guard.user?.department;
+
+  // Only courses in the student's own department can be joined.
+  const deptCourses = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(allCourses).filter(([, c]) => c.department === dept),
+      ),
+    [allCourses, dept],
+  );
+
+  const enrolled = useMemo(() => {
+    if (!studentId) return [];
+    return Object.entries(allCourses)
+      .filter(([id]) => allEnrollments[id]?.[studentId])
+      .map(([id, course]) => {
+        const enroll = allEnrollments[id][studentId];
+        const totalPlanned =
+          course.totalPlannedClasses ||
+          calcTotalPlanned(course.startDate, course.endDate, course.days || []);
+        const held = Object.keys(sessions[id] || {}).length;
+        return { id, course, enroll, totalPlanned, held };
+      });
+  }, [allCourses, allEnrollments, sessions, studentId]);
+
+  const activeCourses = enrolled.filter((e) => e.course.status === "active");
+  const eligibleCount = enrolled.filter(
     (e) => e.enroll.eligibleForExam !== false,
   ).length;
-  const avgAttendance =
-    enrolledCourses.length > 0
-      ? Math.round(
-          enrolledCourses.reduce(
-            (a, e) => a + (e.enroll.attendancePercentage ?? 0),
-            0,
-          ) / enrolledCourses.length,
-        )
-      : 100;
+  const avgAttendance = enrolled.length
+    ? Math.round(
+        enrolled.reduce((a, e) => a + (e.enroll.attendancePercentage ?? 0), 0) /
+          enrolled.length,
+      )
+    : 0;
+  const atRisk = enrolled.filter((e) => e.enroll.eligibleForExam === false);
 
-  // ── Enroll in course ──────────────────────────────────────
+  /* ── Enrollment ────────────────────────────────────────── */
+
   const handleEnroll = async () => {
+    setEnrollError("");
     const key = enrollKey.trim().toUpperCase();
     if (!key) {
-      showToast("Please enter an enrollment key.", "error");
+      setEnrollError("Please enter your enrollment key.");
       return;
     }
 
     setSubmitting(true);
     try {
-      // Find matching course
-      const matchEntry = Object.entries(courses).find(
-        ([, c]) => c.enrollmentKey === key,
+      if (!studentId) {
+        throw new AppError(
+          "Your Student ID has not been set yet. Contact your system administrator before enrolling.",
+        );
+      }
+
+      const match = Object.entries(deptCourses).find(
+        ([, c]) => c.enrollmentKey?.toUpperCase() === key,
       );
-      if (!matchEntry)
-        throw new Error("Invalid enrollment key. Please check and try again.");
-
-      const [courseId, course] = matchEntry;
-      if (course.status === "ended")
-        throw new Error(
-          "This course has already ended and is no longer accepting enrollments.",
+      if (!match) {
+        const otherDept = Object.values(allCourses).find(
+          (c) => c.enrollmentKey?.toUpperCase() === key,
         );
-
-      const studentId = currentUser.studentId;
-      if (!studentId)
-        throw new Error(
-          "Your RFID card / Student ID is not set. Contact your administrator.",
+        throw new AppError(
+          otherDept
+            ? `That key belongs to a course in the ${otherDept.department} department — you can only join ${dept} courses.`
+            : "Invalid enrollment key. Check it with your lecturer and try again.",
         );
+      }
 
-      // Check already enrolled
-      const existingSnap = await get(
+      const [courseId, course] = match;
+      if (course.status === "ended") {
+        throw new AppError(
+          `"${course.courseName}" has already ended and is no longer accepting enrollments.`,
+        );
+      }
+
+      const existing = await get(
         ref(db, `/Enrollments/${courseId}/${studentId}`),
       );
-      if (existingSnap.exists())
-        throw new Error("You are already enrolled in this course.");
+      if (existing.exists()) {
+        throw new AppError(`You are already enrolled in "${course.courseName}".`);
+      }
 
-      // Enroll
+      const totalPlanned = calcTotalPlanned(
+        course.startDate,
+        course.endDate,
+        course.days || [],
+      );
+
+      // No sessions have been held for this student yet, so they start fully
+      // eligible; the first finalised session replaces these figures.
       await set(ref(db, `/Enrollments/${courseId}/${studentId}`), {
-        studentName: currentUser.name,
-        studentId: studentId,
+        studentName: guard.user.name,
+        studentId,
         enrolledAt: Date.now(),
         totalClasses: 0,
         attendedClasses: 0,
-        attendancePercentage: 0,
-        eligibleForExam: false,
+        totalPlannedClasses: totalPlanned,
+        attendancePercentage: 100,
+        eligibleForExam: true,
         lastScan: "",
       });
 
-      showToast(`Successfully enrolled in "${course.courseName}"!`);
+      showToast(`You are now enrolled in "${course.courseName}".`);
       setEnrollKey("");
-      setActivePanel("courses");
+      goPanel("courses");
     } catch (err) {
-      showToast(err.message, "error");
+      setEnrollError(friendlyError(err, "Could not complete the enrollment."));
     } finally {
       setSubmitting(false);
     }
   };
 
-  // ── Password reset ────────────────────────────────────────
-  const handlePasswordReset = async () => {
-    setResetLoading(true);
-    try {
-      await sendPasswordResetEmail(auth, currentUser.email);
-      setResetSent(true);
-      showToast("Password reset email sent! Check your inbox.");
-    } catch (err) {
-      showToast("Failed to send reset email. Try again.", "error");
-    } finally {
-      setResetLoading(false);
-    }
-  };
+  /* ── Guard states ──────────────────────────────────────── */
 
-  // ── Logout ────────────────────────────────────────────────
-  const handleLogout = async () => {
-    await signOut(auth);
-    router.push("/");
-  };
-
-  // ── Panel meta ────────────────────────────────────────────
-  const panelTitles = {
-    overview: {
-      title: "Student Dashboard",
-      sub: `Welcome back, ${currentUser?.name?.split(" ")[0] || "Student"}!`,
-    },
-    courses: {
-      title: "My Courses",
-      sub: "Your enrolled courses and attendance",
-    },
-    enroll: {
-      title: "Enroll in Course",
-      sub: "Use an enrollment key to join a course",
-    },
-    profile: { title: "My Profile", sub: "Your account information" },
-  };
-  const { title, sub } = panelTitles[activePanel] || {};
-
-  // ── Loading ───────────────────────────────────────────────
-  if (authLoading) {
+  if (guard.status === "loading") {
     return (
-      <div
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          background: "var(--bg)",
-        }}
-      >
-        <div style={{ textAlign: "center" }}>
-          <Loader2
-            size={32}
-            color="var(--cyan)"
-            style={{
-              margin: "0 auto 12px",
-              animation: "spin 0.7s linear infinite",
-              display: "block",
-            }}
-          />
-          <p style={{ color: "var(--text-muted)", fontSize: 14 }}>
-            Loading your dashboard...
-          </p>
-        </div>
-      </div>
+      <LoadingScreen message="Loading your dashboard..." color="var(--cyan)" />
+    );
+  }
+  if (guard.status === "error") {
+    return (
+      <ErrorScreen
+        title="Could not verify your session"
+        message={guard.error}
+        onAction={guard.retry}
+      />
     );
   }
 
+  /* ── Charts ────────────────────────────────────────────── */
+
+  const barData = enrolled.map((e) => ({
+    name: (e.course.courseCode || e.course.courseName).slice(0, 12),
+    pct: Math.round(e.enroll.attendancePercentage ?? 0),
+  }));
+
+  const eligibilityPie = [
+    { name: "Eligible", value: eligibleCount, color: "#38b000" },
+    {
+      name: "At Risk",
+      value: enrolled.length - eligibleCount,
+      color: "#e63946",
+    },
+  ].filter((d) => d.value > 0);
+
+  const topbarActions =
+    activePanel === "overview" || activePanel === "courses" ? (
+      <button className="btn btn-cyan btn-sm" onClick={() => goPanel("enroll")}>
+        <PlusCircle size={14} /> Enroll in a Course
+      </button>
+    ) : null;
+
+  const { title, sub } = PANEL_META[activePanel] || PANEL_META.overview;
+
   return (
-    <div
-      style={{ display: "flex", minHeight: "100vh", background: "var(--bg)" }}
+    <DashboardShell
+      role="student"
+      user={guard.user}
+      activeId={activePanel}
+      title={title}
+      subtitle={
+        activePanel === "overview"
+          ? `Welcome back, ${guard.user.name?.split(" ")[0] || "student"}!`
+          : sub
+      }
+      actions={topbarActions}
+      sidebarExtras={
+        <>
+          <SidebarChip
+            label="Student ID"
+            value={guard.user.studentId || "Not assigned"}
+            tone="cyan"
+          />
+          <SidebarChip
+            label="RFID Card UID"
+            value={guard.user.rfidUid || "Not assigned"}
+            tone="green"
+          />
+        </>
+      }
     >
-      {/* ── Mobile sidebar overlay ── */}
-      <div
-        className={`sidebar-overlay ${sidebarOpen ? "active" : ""}`}
-        onClick={() => setSidebarOpen(false)}
-      />
+      <ErrorBanner message={error} onDismiss={clearError} />
 
-      {/* ── Sidebar ── */}
-      <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
-        {/* Brand */}
-        <div
-          style={{
-            padding: "20px 16px",
-            borderBottom: "1px solid var(--sidebar-border)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <div
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 10,
-                background:
-                  "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <img
-                src="/LOGO-ULK.png"
-                alt="ULK"
-                style={{ width: 36, height: 36, objectFit: "contain" }}
-              />
-            </div>
-            <div>
-              <div
-                style={{
-                  fontFamily: "var(--font-display)",
-                  fontWeight: 700,
-                  color: "#fff",
-                  fontSize: 13,
-                }}
-              >
-                ULK SSAS
-              </div>
-              <div style={{ fontSize: 11, color: "var(--sidebar-text)" }}>
-                Student Portal
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* ═══ Overview ═══ */}
+      {activePanel === "overview" && (
+        <div className="fade-in">
+          <StatGrid columns={4}>
+            <StatCard
+              label="Enrolled Courses"
+              value={enrolled.length}
+              Icon={BookOpen}
+              color="var(--cyan)"
+              bg="var(--cyan-bg)"
+            />
+            <StatCard
+              label="Active Courses"
+              value={activeCourses.length}
+              Icon={Activity}
+              color="var(--green)"
+              bg="var(--green-bg)"
+            />
+            <StatCard
+              label="Avg Attendance"
+              value={enrolled.length ? `${avgAttendance}%` : "—"}
+              Icon={TrendingUp}
+              color={pctColor(avgAttendance)}
+              bg="var(--surface-alt)"
+            />
+            <StatCard
+              label="Exam Eligible"
+              value={`${eligibleCount} / ${enrolled.length}`}
+              Icon={ShieldCheck}
+              color="var(--green)"
+              bg="var(--green-bg)"
+            />
+          </StatGrid>
 
-        {/* Nav */}
-        <nav style={{ flex: 1, padding: "16px 10px", overflowY: "auto" }}>
-          {NAV.map((item, i) => (
-            <div key={item.id}>
-              {item.section && (
-                <div className="section-label">{item.section}</div>
-              )}
-              {i === 0 && <div className="section-label">Overview</div>}
-              <button
-                className={`sidebar-nav-item ${activePanel === item.id ? "active" : ""}`}
-                style={{
-                  width: "100%",
-                  background: "none",
-                  border:
-                    activePanel === item.id
-                      ? "1px solid rgba(72,202,228,0.22)"
-                      : "1px solid transparent",
-                  cursor: "pointer",
-                }}
-                onClick={() => {
-                  setActivePanel(item.id);
-                  setSidebarOpen(false);
-                }}
-              >
-                <item.Icon size={16} strokeWidth={1.8} />
-                <span>{item.label}</span>
-              </button>
-            </div>
-          ))}
-        </nav>
-
-        {/* Footer */}
-        <div
-          style={{
-            padding: "12px 10px",
-            borderTop: "1px solid var(--sidebar-border)",
-          }}
-        >
-          {/* Student ID + RFID chips */}
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: 10,
-              background: "rgba(72,202,228,0.08)",
-              border: "1px solid rgba(72,202,228,0.18)",
-              marginBottom: 6,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                marginBottom: 3,
-              }}
-            >
-              <CreditCard size={13} color="var(--cyan-light)" />
-              <span
-                style={{
-                  fontSize: 10,
-                  color: "var(--sidebar-text)",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.8px",
-                  fontWeight: 600,
-                }}
-              >
-                Student ID
+          {!guard.user.rfidUid && (
+            <div className="alert alert-warning" style={{ marginBottom: 20 }}>
+              <CreditCard size={16} style={{ flexShrink: 0 }} />
+              <span>
+                No RFID card is linked to your account yet, so the reader cannot
+                mark you present. Contact your system administrator before your
+                next class.
               </span>
-            </div>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: "var(--cyan-light)",
-                fontFamily: "monospace",
-                letterSpacing: 1.5,
-              }}
-            >
-              {currentUser?.studentId || "Not assigned"}
-            </div>
-          </div>
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: 10,
-              background: "rgba(56,176,0,0.08)",
-              border: "1px solid rgba(56,176,0,0.18)",
-              marginBottom: 10,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                marginBottom: 3,
-              }}
-            >
-              <CreditCard size={13} color="var(--green-light)" />
-              <span
-                style={{
-                  fontSize: 10,
-                  color: "var(--sidebar-text)",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.8px",
-                  fontWeight: 600,
-                }}
-              >
-                RFID Card UID
-              </span>
-            </div>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: "var(--green-light)",
-                fontFamily: "monospace",
-                letterSpacing: 1.5,
-              }}
-            >
-              {currentUser?.rfidUid || "Not assigned"}
-            </div>
-          </div>
-
-          {/* User card */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              padding: "10px 12px",
-              borderRadius: 10,
-              background: "rgba(255,255,255,0.04)",
-              marginBottom: 8,
-            }}
-          >
-            <div
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: "50%",
-                background:
-                  "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontWeight: 700,
-                fontSize: 14,
-                color: "#fff",
-                flexShrink: 0,
-              }}
-            >
-              {currentUser?.name?.[0]?.toUpperCase() || "S"}
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: "#fff",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {currentUser?.name}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--sidebar-text)" }}>
-                Year {currentUser?.year || "1"} · {currentUser?.department}
-              </div>
-            </div>
-          </div>
-
-          <button
-            className="btn btn-danger btn-full btn-sm"
-            style={{ gap: 8 }}
-            onClick={handleLogout}
-          >
-            <LogOut size={13} /> Sign Out
-          </button>
-        </div>
-      </aside>
-
-      {/* ── Main ── */}
-      <div className="main-content">
-        {/* Topbar */}
-        <div
-          style={{
-            padding: "16px 24px",
-            borderBottom: "1px solid var(--border)",
-            background: "var(--surface)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            position: "sticky",
-            top: 0,
-            zIndex: 40,
-            boxShadow: "var(--shadow-sm)",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 12,
-              minWidth: 0,
-            }}
-          >
-            <button
-              className="hamburger-btn"
-              onClick={() => setSidebarOpen((v) => !v)}
-              aria-label="Toggle navigation"
-            >
-              <Menu size={18} />
-            </button>
-            <div style={{ minWidth: 0 }}>
-              <h1
-                style={{
-                  fontFamily: "var(--font-display)",
-                  fontSize: 18,
-                  fontWeight: 700,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {title}
-              </h1>
-              <p
-                style={{
-                  fontSize: 12,
-                  color: "var(--text-muted)",
-                  marginTop: 1,
-                }}
-              >
-                {sub}
-              </p>
-            </div>
-          </div>
-          <div
-            className="topbar-actions"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              flexShrink: 0,
-            }}
-          >
-            {activePanel === "enroll" && (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  fontSize: 12,
-                  color: "var(--cyan-dark)",
-                  background: "var(--cyan-bg)",
-                  border: "1px solid var(--cyan-light)",
-                  padding: "7px 14px",
-                  borderRadius: 99,
-                }}
-              >
-                <KeyRound size={13} />
-                Ask your lecturer or HOD for the enrollment key
-              </div>
-            )}
-            {activePanel === "overview" && (
-              <button
-                className="btn btn-cyan btn-sm"
-                style={{ gap: 7 }}
-                onClick={() => setActivePanel("enroll")}
-              >
-                <PlusCircle size={14} /> Enroll in a Course
-              </button>
-            )}
-            {/* Profile dropdown */}
-            <div style={{ position: "relative" }}>
-              <button
-                onClick={() => setShowProfile((v) => !v)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  background: showProfile
-                    ? "var(--surface-alt)"
-                    : "transparent",
-                  border: "1px solid var(--border)",
-                  borderRadius: 10,
-                  padding: "7px 14px",
-                  cursor: "pointer",
-                  transition: "background 0.15s",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--surface-alt)";
-                }}
-                onMouseLeave={(e) => {
-                  if (!showProfile)
-                    e.currentTarget.style.background = "transparent";
-                }}
-              >
-                <div
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: "50%",
-                    background:
-                      "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontWeight: 800,
-                    fontSize: 13,
-                    color: "#fff",
-                  }}
-                >
-                  {currentUser?.name?.[0]?.toUpperCase() || "S"}
-                </div>
-                <div style={{ textAlign: "left" }}>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: "var(--text)",
-                    }}
-                  >
-                    {currentUser?.name?.split(" ")[0]}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    Student
-                  </div>
-                </div>
-                <ChevronDown
-                  size={14}
-                  color="var(--text-muted)"
-                  style={{
-                    transform: showProfile ? "rotate(180deg)" : "none",
-                    transition: "transform 0.2s",
-                  }}
-                />
-              </button>
-              {showProfile && (
-                <div
-                  style={{
-                    position: "absolute",
-                    right: 0,
-                    top: "calc(100% + 6px)",
-                    background: "var(--surface)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 12,
-                    padding: 8,
-                    minWidth: 220,
-                    boxShadow: "0 8px 32px rgba(0,0,0,0.4)",
-                    zIndex: 100,
-                  }}
-                >
-                  <div
-                    style={{
-                      padding: "8px 12px 12px",
-                      borderBottom: "1px solid var(--border)",
-                      marginBottom: 6,
-                    }}
-                  >
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      {currentUser?.name}
-                    </div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      {currentUser?.email}
-                    </div>
-                  </div>
-                  {[
-                    {
-                      Icon: User,
-                      label: "My Profile",
-                      action: () => {
-                        setActivePanel("profile");
-                        setShowProfile(false);
-                      },
-                    },
-                    {
-                      Icon: KeyRound,
-                      label: "Change Password",
-                      action: () => {
-                        handlePasswordReset();
-                        setShowProfile(false);
-                      },
-                    },
-                  ].map((item) => (
-                    <button
-                      key={item.label}
-                      onClick={item.action}
-                      style={{
-                        width: "100%",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 10,
-                        padding: "9px 12px",
-                        borderRadius: 8,
-                        border: "none",
-                        background: "transparent",
-                        cursor: "pointer",
-                        color: "var(--text)",
-                        fontSize: 13,
-                        textAlign: "left",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.background = "var(--surface-alt)";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = "transparent";
-                      }}
-                    >
-                      <item.Icon size={14} color="var(--text-muted)" />
-                      {item.label}
-                    </button>
-                  ))}
-                  <div
-                    style={{
-                      borderTop: "1px solid var(--border)",
-                      marginTop: 6,
-                      paddingTop: 6,
-                    }}
-                  >
-                    <button
-                      onClick={() => {
-                        signOut(auth);
-                        router.push("/");
-                      }}
-                      style={{
-                        width: "100%",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 10,
-                        padding: "9px 12px",
-                        borderRadius: 8,
-                        border: "none",
-                        background: "transparent",
-                        cursor: "pointer",
-                        color: "var(--danger)",
-                        fontSize: 13,
-                        textAlign: "left",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.background = "var(--danger-bg)";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = "transparent";
-                      }}
-                    >
-                      <LogOut size={14} />
-                      Sign Out
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Content */}
-        <div style={{ padding: 32, flex: 1 }}>
-          {/* ════════════════════════ OVERVIEW ════════════════════════ */}
-          {activePanel === "overview" && (
-            <div className="fade-in">
-              {/* Stats row */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(4, 1fr)",
-                  gap: 16,
-                  marginBottom: 28,
-                }}
-              >
-                {[
-                  {
-                    label: "Enrolled Courses",
-                    value: enrolledCourses.length,
-                    Icon: BookOpen,
-                    color: "var(--cyan)",
-                    bg: "var(--cyan-bg)",
-                  },
-                  {
-                    label: "Active Courses",
-                    value: activeCourses.length,
-                    Icon: Activity,
-                    color: "var(--green)",
-                    bg: "var(--green-bg)",
-                  },
-                  {
-                    label: "Avg Attendance",
-                    value: `${avgAttendance}%`,
-                    Icon: TrendingUp,
-                    color: pctColor(avgAttendance),
-                    bg: "var(--surface-alt)",
-                  },
-                  {
-                    label: "Exam Eligible",
-                    value: `${eligibleCount} / ${enrolledCourses.length}`,
-                    Icon: ShieldCheck,
-                    color: "var(--green)",
-                    bg: "var(--green-bg)",
-                  },
-                ].map((s) => (
-                  <div
-                    key={s.label}
-                    className="stat-card"
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 12,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: 12,
-                          color: "var(--text-muted)",
-                          fontWeight: 600,
-                          textTransform: "uppercase",
-                          letterSpacing: "0.5px",
-                        }}
-                      >
-                        {s.label}
-                      </span>
-                      <div
-                        style={{
-                          width: 34,
-                          height: 34,
-                          borderRadius: 9,
-                          background: s.bg,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <s.Icon size={16} color={s.color} strokeWidth={2} />
-                      </div>
-                    </div>
-                    <div
-                      style={{
-                        fontFamily: "var(--font-display)",
-                        fontSize: 34,
-                        fontWeight: 800,
-                        color: s.color,
-                        lineHeight: 1,
-                      }}
-                    >
-                      {s.value}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* ── Overview Charts ── */}
-              {enrolledCourses.length > 0 &&
-                (() => {
-                  const barData = enrolledCourses.map((ec) => ({
-                    name: (ec.course.courseCode || ec.course.courseName).slice(
-                      0,
-                      12,
-                    ),
-                    pct: ec.enroll.attendancePercentage ?? 0,
-                    eligible: ec.enroll.eligibleForExam !== false ? 1 : 0,
-                  }));
-                  const eligibleCount = enrolledCourses.filter(
-                    (e) => e.enroll.eligibleForExam !== false,
-                  ).length;
-                  const ineligibleCount =
-                    enrolledCourses.length - eligibleCount;
-                  const pieData = [
-                    {
-                      name: "Eligible",
-                      value: eligibleCount,
-                      color: "#38b000",
-                    },
-                    {
-                      name: "Ineligible",
-                      value: ineligibleCount,
-                      color: "#e63946",
-                    },
-                  ].filter((d) => d.value > 0);
-                  return (
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "3fr 2fr",
-                        gap: 16,
-                        marginBottom: 24,
-                      }}
-                    >
-                      <div className="card" style={{ padding: 20 }}>
-                        <div
-                          style={{
-                            fontFamily: "var(--font-display)",
-                            fontWeight: 700,
-                            fontSize: 15,
-                            marginBottom: 2,
-                          }}
-                        >
-                          Attendance % by Course
-                        </div>
-                        <p
-                          style={{
-                            fontSize: 12,
-                            color: "var(--text-muted)",
-                            marginBottom: 16,
-                          }}
-                        >
-                          Your attendance percentage per enrolled course (50%
-                          threshold)
-                        </p>
-                        <ResponsiveContainer width="100%" height={180}>
-                          <BarChart
-                            data={barData}
-                            margin={{ top: 5, right: 5, left: -20, bottom: 5 }}
-                          >
-                            <CartesianGrid
-                              strokeDasharray="3 3"
-                              stroke="var(--border)"
-                              vertical={false}
-                            />
-                            <XAxis
-                              dataKey="name"
-                              tick={{ fontSize: 11, fill: "var(--text-muted)" }}
-                              axisLine={false}
-                              tickLine={false}
-                            />
-                            <YAxis
-                              domain={[0, 100]}
-                              tick={{ fontSize: 11, fill: "var(--text-muted)" }}
-                              axisLine={false}
-                              tickLine={false}
-                            />
-                            <Tooltip
-                              contentStyle={{
-                                background: "var(--surface)",
-                                border: "1px solid var(--border)",
-                                borderRadius: 8,
-                                fontSize: 12,
-                                color: "var(--text)",
-                              }}
-                              cursor={{ fill: "rgba(255,255,255,0.03)" }}
-                              formatter={(v) => [`${v}%`, "Attendance"]}
-                            />
-                            <ReferenceLine
-                              y={50}
-                              stroke="var(--yellow-dark)"
-                              strokeDasharray="4 4"
-                              strokeWidth={1.5}
-                              label={{
-                                value: "50%",
-                                position: "right",
-                                fontSize: 10,
-                                fill: "var(--yellow-dark)",
-                              }}
-                            />
-                            <Bar
-                              dataKey="pct"
-                              name="Attendance %"
-                              radius={[4, 4, 0, 0]}
-                            >
-                              {barData.map((entry, i) => (
-                                <Cell
-                                  key={i}
-                                  fill={
-                                    entry.pct >= 75
-                                      ? "#38b000"
-                                      : entry.pct >= 50
-                                        ? "#fcf300"
-                                        : "#e63946"
-                                  }
-                                />
-                              ))}
-                            </Bar>
-                          </BarChart>
-                        </ResponsiveContainer>
-                      </div>
-                      <div className="card" style={{ padding: 20 }}>
-                        <div
-                          style={{
-                            fontFamily: "var(--font-display)",
-                            fontWeight: 700,
-                            fontSize: 15,
-                            marginBottom: 2,
-                          }}
-                        >
-                          Course Eligibility
-                        </div>
-                        <p
-                          style={{
-                            fontSize: 12,
-                            color: "var(--text-muted)",
-                            marginBottom: 16,
-                          }}
-                        >
-                          Your exam eligibility status
-                        </p>
-                        {pieData.length > 0 ? (
-                          <ResponsiveContainer width="100%" height={180}>
-                            <PieChart>
-                              <Pie
-                                data={pieData}
-                                cx="50%"
-                                cy="50%"
-                                innerRadius={46}
-                                outerRadius={72}
-                                dataKey="value"
-                                paddingAngle={4}
-                                strokeWidth={0}
-                              >
-                                {pieData.map((entry, i) => (
-                                  <Cell key={i} fill={entry.color} />
-                                ))}
-                              </Pie>
-                              <Tooltip
-                                contentStyle={{
-                                  background: "var(--surface)",
-                                  border: "1px solid var(--border)",
-                                  borderRadius: 8,
-                                  fontSize: 12,
-                                }}
-                              />
-                              <Legend wrapperStyle={{ fontSize: 11 }} />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-              {/* Ineligible warning banner */}
-              {enrolledCourses.some(
-                (e) => e.enroll.eligibleForExam === false,
-              ) && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 12,
-                    padding: "14px 18px",
-                    background: "#fff8f0",
-                    border: "1px solid #fed7aa",
-                    borderRadius: 12,
-                    marginBottom: 24,
-                  }}
-                >
-                  <AlertTriangle
-                    size={18}
-                    color="var(--warning)"
-                    style={{ flexShrink: 0, marginTop: 1 }}
-                  />
-                  <div>
-                    <div
-                      style={{
-                        fontWeight: 600,
-                        fontSize: 14,
-                        color: "#92400e",
-                      }}
-                    >
-                      Attendance Warning
-                    </div>
-                    <div
-                      style={{ fontSize: 13, color: "#b45309", marginTop: 2 }}
-                    >
-                      You are below 50% in one or more courses. Students below
-                      50% are not eligible for CAT or FAT exams.
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Attendance cards */}
-              {enrolledCourses.length > 0 ? (
-                <>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      marginBottom: 16,
-                    }}
-                  >
-                    <h2
-                      style={{
-                        fontFamily: "var(--font-display)",
-                        fontSize: 15,
-                        fontWeight: 700,
-                        color: "var(--text)",
-                      }}
-                    >
-                      Attendance Overview
-                    </h2>
-                    {enrolledCourses.length > 4 && (
-                      <button
-                        className="btn btn-ghost btn-sm"
-                        style={{ gap: 6 }}
-                        onClick={() => setActivePanel("courses")}
-                      >
-                        View All <ChevronRight size={13} />
-                      </button>
-                    )}
-                  </div>
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns:
-                        "repeat(auto-fill, minmax(290px, 1fr))",
-                      gap: 14,
-                    }}
-                  >
-                    {enrolledCourses
-                      .slice(0, 6)
-                      .map(({ id, course, enroll }) => {
-                        const pct = Math.round(
-                          enroll.attendancePercentage ?? 0,
-                        );
-                        const eligible = enroll.eligibleForExam !== false;
-                        return (
-                          <div
-                            key={id}
-                            className="card"
-                            style={{
-                              padding: 18,
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 16,
-                            }}
-                          >
-                            <AttendanceRing pct={pct} />
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div
-                                style={{
-                                  fontFamily: "var(--font-display)",
-                                  fontWeight: 700,
-                                  fontSize: 14,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                  marginBottom: 3,
-                                }}
-                              >
-                                {course.courseName}
-                              </div>
-                              <div
-                                style={{
-                                  fontSize: 12,
-                                  color: "var(--text-muted)",
-                                  marginBottom: 8,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {course.assignedLecturerName ||
-                                  "No lecturer assigned"}
-                              </div>
-                              <div
-                                style={{
-                                  display: "flex",
-                                  gap: 6,
-                                  flexWrap: "wrap",
-                                }}
-                              >
-                                <StatusBadge status={course.status} />
-                                <span
-                                  className={`badge ${eligible ? "badge-green" : "badge-red"}`}
-                                >
-                                  {eligible ? "Eligible" : "Ineligible"}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-                </>
-              ) : (
-                <div
-                  className="card"
-                  style={{ padding: "52px 32px", textAlign: "center" }}
-                >
-                  <div
-                    style={{
-                      width: 64,
-                      height: 64,
-                      borderRadius: "50%",
-                      background: "var(--cyan-bg)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      margin: "0 auto 18px",
-                    }}
-                  >
-                    <BookOpen size={28} color="var(--cyan)" strokeWidth={1.5} />
-                  </div>
-                  <h3
-                    style={{
-                      fontFamily: "var(--font-display)",
-                      fontSize: 18,
-                      fontWeight: 700,
-                      marginBottom: 8,
-                    }}
-                  >
-                    No courses yet
-                  </h3>
-                  <p
-                    style={{
-                      color: "var(--text-muted)",
-                      marginBottom: 22,
-                      fontSize: 14,
-                      maxWidth: 360,
-                      margin: "0 auto 22px",
-                    }}
-                  >
-                    You haven&apos;t enrolled in any courses in the{" "}
-                    <strong>{currentUser?.department}</strong> department. Use
-                    an enrollment key to get started.
-                  </p>
-                  <button
-                    className="btn btn-cyan"
-                    style={{ gap: 8 }}
-                    onClick={() => setActivePanel("enroll")}
-                  >
-                    <PlusCircle size={15} /> Enroll in a Course
-                  </button>
-                </div>
-              )}
             </div>
           )}
 
-          {/* ════════════════════════ MY COURSES ════════════════════════ */}
-          {activePanel === "courses" && (
-            <div className="fade-in">
-              {enrolledCourses.length === 0 ? (
-                <div
-                  className="card"
-                  style={{ padding: "52px 32px", textAlign: "center" }}
-                >
-                  <div
-                    style={{
-                      width: 64,
-                      height: 64,
-                      borderRadius: "50%",
-                      background: "var(--cyan-bg)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      margin: "0 auto 18px",
-                    }}
-                  >
-                    <BookOpen size={28} color="var(--cyan)" strokeWidth={1.5} />
-                  </div>
-                  <p style={{ color: "var(--text-muted)", marginBottom: 20 }}>
-                    You haven&apos;t enrolled in any courses yet.
-                  </p>
-                  <button
-                    className="btn btn-cyan"
-                    style={{ gap: 8 }}
-                    onClick={() => setActivePanel("enroll")}
-                  >
-                    <PlusCircle size={15} /> Enroll in a Course
-                  </button>
-                </div>
-              ) : (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns:
-                      "repeat(auto-fill, minmax(380px, 1fr))",
-                    gap: 20,
-                  }}
-                >
-                  {enrolledCourses.map(({ id, course, enroll }) => {
-                    const pct = Math.round(enroll.attendancePercentage ?? 0);
-                    const eligible = enroll.eligibleForExam !== false;
-                    const attended = enroll.attendedClasses ?? 0;
-                    const total = enroll.totalClasses ?? 0;
-
-                    return (
-                      <div
-                        key={id}
-                        className="card"
-                        style={{ padding: 0, overflow: "hidden" }}
-                      >
-                        {/* Card header strip */}
-                        <div
-                          style={{
-                            height: 4,
-                            background: eligible
-                              ? "linear-gradient(90deg, var(--green), var(--cyan))"
-                              : "linear-gradient(90deg, var(--danger), #f97316)",
-                          }}
-                        />
-
-                        <div style={{ padding: 22 }}>
-                          {/* Title row */}
-                          <div
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              alignItems: "flex-start",
-                              marginBottom: 16,
-                            }}
-                          >
-                            <div
-                              style={{ flex: 1, minWidth: 0, marginRight: 12 }}
-                            >
-                              <div
-                                style={{
-                                  fontFamily: "var(--font-display)",
-                                  fontWeight: 700,
-                                  fontSize: 16,
-                                  marginBottom: 3,
-                                }}
-                              >
-                                {course.courseName}
-                              </div>
-                              {course.courseCode && (
-                                <div
-                                  style={{
-                                    fontSize: 11,
-                                    fontWeight: 600,
-                                    color: "var(--cyan-dark)",
-                                    background: "var(--cyan-bg)",
-                                    padding: "2px 8px",
-                                    borderRadius: 4,
-                                    display: "inline-block",
-                                    marginBottom: 4,
-                                  }}
-                                >
-                                  {course.courseCode}
-                                </div>
-                              )}
-                              <div
-                                style={{
-                                  fontSize: 12,
-                                  color: "var(--text-muted)",
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 5,
-                                }}
-                              >
-                                <User size={11} />{" "}
-                                {course.assignedLecturerName ||
-                                  "No lecturer assigned"}
-                              </div>
-                            </div>
-                            <StatusBadge status={course.status} />
-                          </div>
-
-                          {/* Attendance progress */}
-                          <div style={{ marginBottom: 16 }}>
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                alignItems: "center",
-                                marginBottom: 7,
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 5,
-                                  fontSize: 12,
-                                  color: "var(--text-muted)",
-                                }}
-                              >
-                                <TrendingUp size={13} /> Attendance
-                              </div>
-                              <span
-                                style={{
-                                  fontSize: 15,
-                                  fontWeight: 800,
-                                  color: pctColor(pct),
-                                  fontFamily: "var(--font-display)",
-                                }}
-                              >
-                                {pct}%
-                              </span>
-                            </div>
-                            <div
-                              style={{
-                                height: 6,
-                                background: "var(--surface-alt)",
-                                borderRadius: 99,
-                                overflow: "hidden",
-                              }}
-                            >
-                              <div
-                                style={{
-                                  height: "100%",
-                                  width: `${pct}%`,
-                                  background: pctColor(pct),
-                                  borderRadius: 99,
-                                  transition: "width 0.6s ease",
-                                }}
-                              />
-                            </div>
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                marginTop: 5,
-                              }}
-                            >
-                              <span
-                                style={{
-                                  fontSize: 11,
-                                  color: "var(--text-faint)",
-                                }}
-                              >
-                                {attended} of {total} class
-                                {total !== 1 ? "es" : ""} attended
-                              </span>
-                              <span
-                                style={{
-                                  fontSize: 11,
-                                  color: "var(--text-faint)",
-                                }}
-                              >
-                                Min 50%
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Eligibility pill */}
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 10,
-                              padding: "10px 14px",
-                              borderRadius: 9,
-                              background: eligible
-                                ? "var(--green-bg)"
-                                : "var(--danger-bg)",
-                              border: `1px solid ${eligible ? "#bbf7d0" : "#fecaca"}`,
-                              marginBottom: 16,
-                            }}
-                          >
-                            {eligible ? (
-                              <CheckCircle2
-                                size={16}
-                                color="var(--green-dark)"
-                              />
-                            ) : (
-                              <XCircle size={16} color="var(--danger)" />
-                            )}
-                            <div>
-                              <div
-                                style={{
-                                  fontSize: 11,
-                                  fontWeight: 700,
-                                  textTransform: "uppercase",
-                                  letterSpacing: "0.5px",
-                                  color: eligible
-                                    ? "var(--green-dark)"
-                                    : "var(--danger)",
-                                }}
-                              >
-                                Exam Eligibility
-                              </div>
-                              <div
-                                style={{
-                                  fontSize: 12,
-                                  fontWeight: 500,
-                                  color: eligible
-                                    ? "var(--green-dark)"
-                                    : "var(--danger)",
-                                }}
-                              >
-                                {eligible
-                                  ? "Eligible for CAT & Final Exam"
-                                  : "Not eligible — below 50% attendance"}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Info grid */}
-                          <div
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "1fr 1fr",
-                              gap: 8,
-                            }}
-                          >
-                            {[
-                              {
-                                Icon: Calendar,
-                                label: "Days",
-                                value:
-                                  (course.days || [])
-                                    .map((d) => d.slice(0, 3))
-                                    .join(", ") || "—",
-                              },
-                              {
-                                Icon: Clock,
-                                label: "Time",
-                                value:
-                                  course.startTime && course.endTime
-                                    ? `${course.startTime} – ${course.endTime}`
-                                    : "—",
-                              },
-                              {
-                                Icon: Calendar,
-                                label: "Start",
-                                value: course.startDate || "—",
-                              },
-                              {
-                                Icon: Calendar,
-                                label: "End",
-                                value: course.endDate || "—",
-                              },
-                            ].map((d) => (
-                              <div
-                                key={d.label}
-                                style={{
-                                  padding: "8px 11px",
-                                  background: "var(--surface-alt)",
-                                  borderRadius: 8,
-                                }}
-                              >
-                                <div
-                                  style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 5,
-                                    fontSize: 10,
-                                    color: "var(--text-muted)",
-                                    textTransform: "uppercase",
-                                    letterSpacing: "0.5px",
-                                    marginBottom: 3,
-                                  }}
-                                >
-                                  <d.Icon size={10} /> {d.label}
-                                </div>
-                                <div style={{ fontSize: 12, fontWeight: 600 }}>
-                                  {d.value}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Last scan */}
-                          {enroll.lastScan && (
-                            <div
-                              style={{
-                                marginTop: 12,
-                                fontSize: 11,
-                                color: "var(--text-faint)",
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 5,
-                              }}
-                            >
-                              <CreditCard size={11} /> Last scan:{" "}
-                              {new Date(enroll.lastScan).toLocaleDateString()}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+          {atRisk.length > 0 && (
+            <div className="alert alert-error" style={{ marginBottom: 20 }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+              <span>
+                You are below {ELIGIBILITY_THRESHOLD}% in{" "}
+                <strong>{atRisk.map((e) => e.course.courseName).join(", ")}</strong>
+                . Students below {ELIGIBILITY_THRESHOLD}% are not eligible for CAT
+                or final examinations.
+              </span>
             </div>
           )}
 
-          {/* ════════════════════════ ENROLL ════════════════════════ */}
-          {activePanel === "enroll" && (
-            <div className="fade-in" style={{ maxWidth: 520 }}>
-              <div className="card" style={{ padding: 32 }}>
-                {/* Icon header */}
+          {enrolled.length > 0 && (
+            <div className="chart-grid">
+              <div className="card" style={{ padding: 20 }}>
                 <div
-                  style={{
-                    width: 56,
-                    height: 56,
-                    borderRadius: 16,
-                    background: "var(--cyan-bg)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    margin: "0 auto 18px",
-                  }}
-                >
-                  <KeyRound
-                    size={26}
-                    color="var(--cyan-dark)"
-                    strokeWidth={1.7}
-                  />
-                </div>
-                <h3
                   style={{
                     fontFamily: "var(--font-display)",
-                    fontSize: 20,
                     fontWeight: 700,
-                    marginBottom: 6,
-                    textAlign: "center",
+                    fontSize: 15,
                   }}
                 >
-                  Enroll in a Course
-                </h3>
-                <p
-                  style={{
-                    fontSize: 13,
-                    color: "var(--text-muted)",
-                    marginBottom: 28,
-                    textAlign: "center",
-                    lineHeight: 1.7,
-                  }}
-                >
-                  Enter the enrollment key given by your lecturer or HOD to join
-                  a course in the <strong>{currentUser?.department}</strong>{" "}
-                  department.
-                </p>
-
-                <div style={{ marginBottom: 20 }}>
-                  <label className="form-label">Enrollment Key</label>
-                  <input
-                    className="form-input"
-                    placeholder="e.g. ABC1234"
-                    value={enrollKey}
-                    onChange={(e) => setEnrollKey(e.target.value.toUpperCase())}
-                    onKeyDown={(e) => e.key === "Enter" && handleEnroll()}
-                    style={{
-                      fontFamily: "monospace",
-                      fontWeight: 700,
-                      letterSpacing: 4,
-                      fontSize: 20,
-                      textAlign: "center",
-                      padding: "14px",
-                    }}
-                  />
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: "var(--text-muted)",
-                      marginTop: 6,
-                    }}
-                  >
-                    Keys are case-insensitive. Enter exactly as given.
-                  </div>
-                </div>
-
-                <button
-                  className="btn btn-cyan btn-full"
-                  onClick={handleEnroll}
-                  disabled={submitting || !enrollKey.trim()}
-                  style={{ fontSize: 15, padding: "13px 20px", gap: 8 }}
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2
-                        size={16}
-                        style={{ animation: "spin 0.7s linear infinite" }}
-                      />{" "}
-                      Enrolling...
-                    </>
-                  ) : (
-                    <>
-                      <PlusCircle size={16} /> Enroll Now
-                    </>
-                  )}
-                </button>
-
-                {(!currentUser?.studentId || !currentUser?.rfidUid) && (
-                  <div
-                    className="alert alert-error"
-                    style={{ marginTop: 20, gap: 10 }}
-                  >
-                    <AlertTriangle size={16} style={{ flexShrink: 0 }} />
-                    <span>
-                      {!currentUser?.studentId && !currentUser?.rfidUid
-                        ? "Your Student ID and RFID Card UID are not set."
-                        : !currentUser?.studentId
-                          ? "Your Student ID is not set."
-                          : "Your RFID Card UID is not set — you won't be marked present by the scanner."}{" "}
-                      Contact your system administrator.
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* Already enrolled list */}
-              {enrolledCourses.length > 0 && (
-                <div style={{ marginTop: 24 }}>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 700,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.6px",
-                      color: "var(--text-muted)",
-                      marginBottom: 12,
-                    }}
-                  >
-                    Already Enrolled ({enrolledCourses.length})
-                  </div>
-                  <div
-                    style={{ display: "flex", flexDirection: "column", gap: 8 }}
-                  >
-                    {enrolledCourses.map(({ id, course, enroll }) => {
-                      const pct = Math.round(enroll.attendancePercentage ?? 0);
-                      return (
-                        <div
-                          key={id}
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            padding: "12px 16px",
-                            background: "var(--surface)",
-                            border: "1px solid var(--border)",
-                            borderRadius: 10,
-                          }}
-                        >
-                          <div style={{ minWidth: 0, marginRight: 12 }}>
-                            <div
-                              style={{
-                                fontSize: 14,
-                                fontWeight: 600,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {course.courseName}
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 11,
-                                color: "var(--text-muted)",
-                                marginTop: 2,
-                              }}
-                            >
-                              {course.department}
-                            </div>
-                          </div>
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 8,
-                              flexShrink: 0,
-                            }}
-                          >
-                            <span
-                              style={{
-                                fontSize: 13,
-                                fontWeight: 700,
-                                color: pctColor(pct),
-                              }}
-                            >
-                              {pct}%
-                            </span>
-                            <StatusBadge status={course.status} />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ════════════════════════ PROFILE ════════════════════════ */}
-          {activePanel === "profile" && (
-            <div className="fade-in" style={{ maxWidth: 560 }}>
-              {/* Profile header */}
-              <div className="card" style={{ padding: 28, marginBottom: 16 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 20,
-                    marginBottom: 24,
-                    paddingBottom: 24,
-                    borderBottom: "1px solid var(--border)",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: 72,
-                      height: 72,
-                      borderRadius: "50%",
-                      background:
-                        "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontFamily: "var(--font-display)",
-                      fontWeight: 800,
-                      fontSize: 26,
-                      color: "#fff",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {currentUser?.name?.[0]?.toUpperCase() || "S"}
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        fontFamily: "var(--font-display)",
-                        fontWeight: 700,
-                        fontSize: 20,
-                        marginBottom: 2,
-                      }}
-                    >
-                      {currentUser?.name}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 13,
-                        color: "var(--text-muted)",
-                        marginBottom: 8,
-                      }}
-                    >
-                      {currentUser?.email}
-                    </div>
-                    <span
-                      style={{
-                        fontSize: 12,
-                        color: "var(--cyan-dark)",
-                        background: "var(--cyan-bg)",
-                        padding: "3px 12px",
-                        borderRadius: 99,
-                        fontWeight: 600,
-                      }}
-                    >
-                      Year {currentUser?.year || "1"} Student
-                    </span>
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: 10,
-                  }}
-                >
-                  {[
-                    {
-                      Icon: User,
-                      label: "Full Name",
-                      value: currentUser?.name,
-                    },
-                    {
-                      Icon: Building2,
-                      label: "Department",
-                      value: currentUser?.department,
-                    },
-                    {
-                      Icon: GraduationCap,
-                      label: "Year",
-                      value: `Year ${currentUser?.year || "1"}`,
-                    },
-                    {
-                      Icon: Phone,
-                      label: "Phone",
-                      value: currentUser?.phone || "Not set",
-                    },
-                  ].map((d) => (
-                    <div
-                      key={d.label}
-                      style={{
-                        padding: "10px 14px",
-                        background: "var(--surface-alt)",
-                        borderRadius: 9,
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontSize: 10,
-                          color: "var(--text-muted)",
-                          textTransform: "uppercase",
-                          letterSpacing: "0.5px",
-                          marginBottom: 4,
-                          fontWeight: 600,
-                        }}
-                      >
-                        <d.Icon size={10} /> {d.label}
-                      </div>
-                      <div style={{ fontSize: 14, fontWeight: 600 }}>
-                        {d.value || "—"}
-                      </div>
-                    </div>
-                  ))}
-
-                  {/* Student ID */}
-                  <div
-                    style={{
-                      padding: "12px 16px",
-                      background: "var(--cyan-bg)",
-                      border: "1px solid var(--cyan-light)",
-                      borderRadius: 9,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        fontSize: 10,
-                        color: "var(--cyan-dark)",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.5px",
-                        marginBottom: 5,
-                        fontWeight: 700,
-                      }}
-                    >
-                      <CreditCard size={11} /> Student ID
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 16,
-                        fontWeight: 700,
-                        color: "var(--cyan-dark)",
-                        fontFamily: "monospace",
-                        letterSpacing: 2,
-                      }}
-                    >
-                      {currentUser?.studentId ||
-                        "Not assigned — contact administrator"}
-                    </div>
-                  </div>
-
-                  {/* RFID Card UID */}
-                  <div
-                    style={{
-                      padding: "12px 16px",
-                      background: "var(--green-bg)",
-                      border: "1px solid var(--green-light)",
-                      borderRadius: 9,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        fontSize: 10,
-                        color: "var(--green-dark)",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.5px",
-                        marginBottom: 5,
-                        fontWeight: 700,
-                      }}
-                    >
-                      <CreditCard size={11} /> RFID Card UID
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 16,
-                        fontWeight: 700,
-                        color: "var(--green-dark)",
-                        fontFamily: "monospace",
-                        letterSpacing: 2,
-                      }}
-                    >
-                      {currentUser?.rfidUid ||
-                        "Not assigned — contact administrator"}
-                    </div>
-                  </div>
-
-                  {/* Email */}
-                  <div
-                    style={{
-                      gridColumn: "1/-1",
-                      padding: "10px 14px",
-                      background: "var(--surface-alt)",
-                      borderRadius: 9,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                        fontSize: 10,
-                        color: "var(--text-muted)",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.5px",
-                        marginBottom: 4,
-                        fontWeight: 600,
-                      }}
-                    >
-                      <Mail size={10} /> Email
-                    </div>
-                    <div style={{ fontSize: 14, fontWeight: 600 }}>
-                      {currentUser?.email}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Password reset */}
-              <div className="card" style={{ padding: 24 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    marginBottom: 12,
-                  }}
-                >
-                  <div
-                    style={{
-                      width: 36,
-                      height: 36,
-                      borderRadius: 9,
-                      background: "var(--surface-alt)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <ShieldCheck size={17} color="var(--text-muted)" />
-                  </div>
-                  <h3
-                    style={{
-                      fontFamily: "var(--font-display)",
-                      fontWeight: 700,
-                      fontSize: 15,
-                      margin: 0,
-                    }}
-                  >
-                    Password & Security
-                  </h3>
+                  Attendance % by Course
                 </div>
                 <p
                   style={{
-                    fontSize: 13,
+                    fontSize: 12,
                     color: "var(--text-muted)",
                     marginBottom: 16,
                   }}
                 >
-                  A reset link will be sent to{" "}
-                  <strong>{currentUser?.email}</strong>.
+                  Your attendance against the {ELIGIBILITY_THRESHOLD}% eligibility
+                  line
                 </p>
-                {resetSent ? (
-                  <div className="alert alert-success" style={{ gap: 10 }}>
-                    <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-                    Reset email sent — check your inbox and follow the
-                    instructions.
-                  </div>
-                ) : (
-                  <button
-                    className="btn btn-ghost"
-                    style={{ gap: 8 }}
-                    onClick={handlePasswordReset}
-                    disabled={resetLoading}
+                <ResponsiveContainer width="100%" height={200}>
+                  <BarChart
+                    data={barData}
+                    margin={{ top: 5, right: 5, left: -20, bottom: 5 }}
                   >
-                    {resetLoading ? (
-                      <>
-                        <Loader2
-                          size={14}
-                          style={{ animation: "spin 0.7s linear infinite" }}
-                        />{" "}
-                        Sending...
-                      </>
-                    ) : (
-                      <>
-                        <RefreshCw size={14} /> Send Password Reset Email
-                      </>
-                    )}
-                  </button>
-                )}
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="var(--border)"
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      contentStyle={CHART_TOOLTIP}
+                      formatter={(v) => [`${v}%`, "Attendance"]}
+                    />
+                    <ReferenceLine
+                      y={ELIGIBILITY_THRESHOLD}
+                      stroke="var(--yellow-dark)"
+                      strokeDasharray="4 4"
+                      strokeWidth={1.5}
+                    />
+                    <Bar dataKey="pct" name="Attendance %" radius={[4, 4, 0, 0]}>
+                      {barData.map((entry) => (
+                        <Cell
+                          key={entry.name}
+                          fill={
+                            entry.pct >= 75
+                              ? "#38b000"
+                              : entry.pct >= ELIGIBILITY_THRESHOLD
+                                ? "#fcf300"
+                                : "#e63946"
+                          }
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="card" style={{ padding: 20 }}>
+                <div
+                  style={{
+                    fontFamily: "var(--font-display)",
+                    fontWeight: 700,
+                    fontSize: 15,
+                  }}
+                >
+                  Course Eligibility
+                </div>
+                <p
+                  style={{
+                    fontSize: 12,
+                    color: "var(--text-muted)",
+                    marginBottom: 16,
+                  }}
+                >
+                  Where you currently stand for examinations
+                </p>
+                {eligibilityPie.length > 0 ? (
+                  <ResponsiveContainer width="100%" height={200}>
+                    <PieChart>
+                      <Pie
+                        data={eligibilityPie}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={50}
+                        outerRadius={78}
+                        dataKey="value"
+                        paddingAngle={4}
+                        strokeWidth={0}
+                      >
+                        {eligibilityPie.map((entry) => (
+                          <Cell key={entry.name} fill={entry.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip contentStyle={CHART_TOOLTIP} />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                ) : null}
               </div>
             </div>
           )}
-        </div>
-      </div>
 
-      {/* ── Toast ── */}
-      {toast && (
-        <div
-          className={`toast toast-${toast.type}`}
-          style={{ display: "flex", alignItems: "center", gap: 10 }}
-        >
-          {toast.type === "success" ? (
-            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+          {enrolled.length > 0 ? (
+            <>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  marginBottom: 14,
+                }}
+              >
+                <h2
+                  style={{
+                    fontFamily: "var(--font-display)",
+                    fontSize: 15,
+                    fontWeight: 700,
+                  }}
+                >
+                  Attendance Overview
+                </h2>
+                {enrolled.length > 6 && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => goPanel("courses")}
+                  >
+                    View All <ChevronRight size={13} />
+                  </button>
+                )}
+              </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))",
+                  gap: 14,
+                }}
+              >
+                {enrolled.slice(0, 6).map(({ id, course, enroll }) => (
+                  <div
+                    key={id}
+                    className="card card-hover"
+                    style={{
+                      padding: 18,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 16,
+                      cursor: "pointer",
+                    }}
+                    onClick={() =>
+                      router.push(`/dashboard/student/courses/${id}`)
+                    }
+                  >
+                    <AttendanceRing
+                      pct={Math.round(enroll.attendancePercentage ?? 0)}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontFamily: "var(--font-display)",
+                          fontWeight: 700,
+                          fontSize: 14,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          marginBottom: 3,
+                        }}
+                      >
+                        {course.courseName}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: "var(--text-muted)",
+                          marginBottom: 8,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {course.assignedLecturerName || "No lecturer assigned"}
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <StatusBadge status={course.status} />
+                        <EligibilityBadge
+                          eligible={enroll.eligibleForExam !== false}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
           ) : (
-            <XCircle size={16} style={{ flexShrink: 0 }} />
+            <div className="card">
+              <EmptyState
+                Icon={BookOpen}
+                title="No courses yet"
+                message={`You have not enrolled in any course in the ${dept} department. Ask your lecturer for an enrollment key to get started.`}
+                action={
+                  <button
+                    className="btn btn-cyan"
+                    onClick={() => goPanel("enroll")}
+                  >
+                    <PlusCircle size={15} /> Enroll in a Course
+                  </button>
+                }
+              />
+            </div>
           )}
-          {toast.msg}
         </div>
       )}
+
+      {/* ═══ My Courses ═══ */}
+      {activePanel === "courses" && (
+        <div className="fade-in">
+          {enrolled.length === 0 ? (
+            <div className="card">
+              <EmptyState
+                Icon={BookOpen}
+                title="No enrolled courses"
+                message="Use an enrollment key from your lecturer or HOD to join a course."
+                action={
+                  <button
+                    className="btn btn-cyan"
+                    onClick={() => goPanel("enroll")}
+                  >
+                    <PlusCircle size={15} /> Enroll in a Course
+                  </button>
+                }
+              />
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))",
+                gap: 20,
+              }}
+            >
+              {enrolled.map(({ id, course, enroll, totalPlanned, held }) => {
+                const pct = Math.round(enroll.attendancePercentage ?? 0);
+                const eligible = enroll.eligibleForExam !== false;
+                const attended = enroll.attendedClasses ?? 0;
+                return (
+                  <div
+                    key={id}
+                    className="card"
+                    style={{ padding: 0, overflow: "hidden" }}
+                  >
+                    <div
+                      style={{
+                        height: 4,
+                        background: eligible
+                          ? "linear-gradient(90deg, var(--green), var(--cyan))"
+                          : "linear-gradient(90deg, var(--danger), #f97316)",
+                      }}
+                    />
+                    <div style={{ padding: 22 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "flex-start",
+                          gap: 12,
+                          marginBottom: 16,
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontFamily: "var(--font-display)",
+                              fontWeight: 700,
+                              fontSize: 16,
+                              marginBottom: 4,
+                            }}
+                          >
+                            {course.courseName}
+                          </div>
+                          {course.courseCode && (
+                            <div
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                color: "var(--cyan-dark)",
+                                background: "var(--cyan-bg)",
+                                padding: "2px 8px",
+                                borderRadius: 4,
+                                display: "inline-block",
+                                marginBottom: 5,
+                              }}
+                            >
+                              {course.courseCode}
+                            </div>
+                          )}
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: "var(--text-muted)",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 5,
+                            }}
+                          >
+                            <User size={11} />
+                            {course.assignedLecturerName ||
+                              "No lecturer assigned"}
+                          </div>
+                        </div>
+                        <StatusBadge status={course.status} />
+                      </div>
+
+                      <div style={{ marginBottom: 16 }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            marginBottom: 7,
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 5,
+                              fontSize: 12,
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            <TrendingUp size={13} /> Attendance
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 15,
+                              fontWeight: 800,
+                              color: pctColor(pct),
+                              fontFamily: "var(--font-display)",
+                            }}
+                          >
+                            {pct}%
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            height: 6,
+                            background: "var(--surface-alt)",
+                            borderRadius: 99,
+                            overflow: "hidden",
+                          }}
+                        >
+                          <div
+                            style={{
+                              height: "100%",
+                              width: `${pct}%`,
+                              background: pctColor(pct),
+                              borderRadius: 99,
+                              transition: "width 0.6s ease",
+                            }}
+                          />
+                        </div>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            marginTop: 5,
+                          }}
+                        >
+                          <span
+                            style={{ fontSize: 11, color: "var(--text-faint)" }}
+                          >
+                            {attended} of {totalPlanned} planned session
+                            {totalPlanned !== 1 ? "s" : ""} attended
+                          </span>
+                          <span
+                            style={{ fontSize: 11, color: "var(--text-faint)" }}
+                          >
+                            {held} held so far
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 10,
+                          padding: "10px 14px",
+                          borderRadius: 9,
+                          background: eligible
+                            ? "var(--green-bg)"
+                            : "var(--danger-bg)",
+                          border: `1px solid ${eligible ? "#bbf7d0" : "#fecaca"}`,
+                          marginBottom: 16,
+                        }}
+                      >
+                        {eligible ? (
+                          <CheckCircle2 size={16} color="var(--green-dark)" />
+                        ) : (
+                          <XCircle size={16} color="var(--danger)" />
+                        )}
+                        <div>
+                          <div
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              textTransform: "uppercase",
+                              letterSpacing: "0.5px",
+                              color: eligible
+                                ? "var(--green-dark)"
+                                : "var(--danger)",
+                            }}
+                          >
+                            Exam Eligibility
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 500,
+                              color: eligible
+                                ? "var(--green-dark)"
+                                : "var(--danger)",
+                            }}
+                          >
+                            {eligible
+                              ? "Eligible for CAT & Final Exam"
+                              : `Not eligible — below ${ELIGIBILITY_THRESHOLD}% attendance`}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="field-grid field-grid-2"
+                        style={{ marginBottom: 16 }}
+                      >
+                        {[
+                          {
+                            Icon: Calendar,
+                            label: "Days",
+                            value:
+                              (course.days || [])
+                                .map((d) => d.slice(0, 3))
+                                .join(", ") || "—",
+                          },
+                          {
+                            Icon: Clock,
+                            label: "Time",
+                            value:
+                              course.startTime && course.endTime
+                                ? `${course.startTime} – ${course.endTime}`
+                                : "—",
+                          },
+                          {
+                            Icon: Calendar,
+                            label: "Start",
+                            value: formatDate(course.startDate),
+                          },
+                          {
+                            Icon: Calendar,
+                            label: "End",
+                            value: formatDate(course.endDate),
+                          },
+                        ].map((d) => (
+                          <div
+                            key={d.label}
+                            style={{
+                              padding: "8px 11px",
+                              background: "var(--surface-alt)",
+                              borderRadius: 8,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 5,
+                                fontSize: 10,
+                                color: "var(--text-muted)",
+                                textTransform: "uppercase",
+                                letterSpacing: "0.5px",
+                                marginBottom: 3,
+                              }}
+                            >
+                              <d.Icon size={10} /> {d.label}
+                            </div>
+                            <div style={{ fontSize: 12, fontWeight: 600 }}>
+                              {d.value}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        className="btn btn-cyan btn-full btn-sm"
+                        onClick={() =>
+                          router.push(`/dashboard/student/courses/${id}`)
+                        }
+                      >
+                        <Eye size={14} /> View my attendance record
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ═══ Enroll ═══ */}
+      {activePanel === "enroll" && (
+        <div className="fade-in" style={{ maxWidth: 540 }}>
+          <div className="card" style={{ padding: 32 }}>
+            <div
+              style={{
+                width: 56,
+                height: 56,
+                borderRadius: 16,
+                background: "var(--cyan-bg)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                margin: "0 auto 18px",
+              }}
+            >
+              <KeyRound size={26} color="var(--cyan-dark)" strokeWidth={1.7} />
+            </div>
+            <h3
+              style={{
+                fontFamily: "var(--font-display)",
+                fontSize: 20,
+                fontWeight: 700,
+                marginBottom: 6,
+                textAlign: "center",
+              }}
+            >
+              Enroll in a Course
+            </h3>
+            <p
+              style={{
+                fontSize: 13,
+                color: "var(--text-muted)",
+                marginBottom: 26,
+                textAlign: "center",
+                lineHeight: 1.7,
+              }}
+            >
+              Enter the enrollment key given by your lecturer or HOD to join a
+              course in the <strong>{dept}</strong> department.
+            </p>
+
+            {enrollError && (
+              <div className="alert alert-error" style={{ marginBottom: 18 }}>
+                <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                {enrollError}
+              </div>
+            )}
+
+            <label className="form-label">Enrollment Key</label>
+            <input
+              className="form-input"
+              placeholder="e.g. ABC1234"
+              value={enrollKey}
+              onChange={(e) => {
+                setEnrollKey(e.target.value.toUpperCase());
+                setEnrollError("");
+              }}
+              onKeyDown={(e) => e.key === "Enter" && handleEnroll()}
+              style={{
+                fontFamily: "monospace",
+                fontWeight: 700,
+                letterSpacing: 4,
+                fontSize: 20,
+                textAlign: "center",
+                padding: 14,
+              }}
+            />
+            <div
+              style={{ fontSize: 11, color: "var(--text-muted)", margin: "6px 0 20px" }}
+            >
+              Keys are not case-sensitive.
+            </div>
+
+            <button
+              className="btn btn-cyan btn-full"
+              onClick={handleEnroll}
+              disabled={submitting || !enrollKey.trim()}
+              style={{ fontSize: 15, padding: "13px 20px", gap: 8 }}
+            >
+              {submitting ? (
+                <>
+                  <Loader2
+                    size={16}
+                    style={{ animation: "spin 0.7s linear infinite" }}
+                  />{" "}
+                  Enrolling...
+                </>
+              ) : (
+                <>
+                  <PlusCircle size={16} /> Enroll Now
+                </>
+              )}
+            </button>
+
+            {(!guard.user.studentId || !guard.user.rfidUid) && (
+              <div className="alert alert-warning" style={{ marginTop: 20 }}>
+                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                <span>
+                  {!guard.user.studentId
+                    ? "Your Student ID has not been set — you cannot enroll until an administrator assigns one."
+                    : "Your RFID card UID has not been set — the reader will not be able to mark you present."}{" "}
+                  Contact your system administrator.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {enrolled.length > 0 && (
+            <SectionCard
+              title={`Already Enrolled (${enrolled.length})`}
+              subtitle="Courses you have already joined"
+              padded={false}
+            >
+              <div className="table-responsive">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Course</th>
+                      <th>Attendance</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {enrolled.map(({ id, course, enroll }) => (
+                      <tr
+                        key={id}
+                        className="row-link"
+                        onClick={() =>
+                          router.push(`/dashboard/student/courses/${id}`)
+                        }
+                      >
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{course.courseName}</div>
+                          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                            {course.courseCode || "—"}
+                          </div>
+                        </td>
+                        <td
+                          style={{
+                            fontWeight: 700,
+                            color: pctColor(
+                              Math.round(enroll.attendancePercentage ?? 0),
+                            ),
+                          }}
+                        >
+                          {Math.round(enroll.attendancePercentage ?? 0)}%
+                        </td>
+                        <td>
+                          <StatusBadge status={course.status} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </SectionCard>
+          )}
+        </div>
+      )}
+
+      {/* ═══ Profile ═══ */}
+      {activePanel === "profile" && (
+        <div className="fade-in" style={{ maxWidth: 620 }}>
+          <div className="card" style={{ padding: 28, marginBottom: 20 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 20,
+                marginBottom: 24,
+                paddingBottom: 24,
+                borderBottom: "1px solid var(--border)",
+                flexWrap: "wrap",
+              }}
+            >
+              <div
+                style={{
+                  width: 72,
+                  height: 72,
+                  borderRadius: "50%",
+                  background:
+                    "linear-gradient(135deg, var(--cyan), var(--cyan-dark))",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontFamily: "var(--font-display)",
+                  fontWeight: 800,
+                  fontSize: 26,
+                  color: "#fff",
+                  flexShrink: 0,
+                }}
+              >
+                {guard.user.name?.[0]?.toUpperCase() || "S"}
+              </div>
+              <div>
+                <div
+                  style={{
+                    fontFamily: "var(--font-display)",
+                    fontWeight: 700,
+                    fontSize: 20,
+                    marginBottom: 2,
+                  }}
+                >
+                  {guard.user.name}
+                </div>
+                <div
+                  style={{
+                    fontSize: 13,
+                    color: "var(--text-muted)",
+                    marginBottom: 8,
+                  }}
+                >
+                  {guard.user.email}
+                </div>
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: "var(--cyan-dark)",
+                    background: "var(--cyan-bg)",
+                    padding: "3px 12px",
+                    borderRadius: 99,
+                    fontWeight: 600,
+                  }}
+                >
+                  Year {guard.user.year || "1"} Student
+                </span>
+              </div>
+            </div>
+
+            <FieldGrid columns={2}>
+              <Field label="Full Name" value={guard.user.name} />
+              <Field label="Department" value={guard.user.department} />
+              <Field label="Year" value={`Year ${guard.user.year || "1"}`} />
+              <Field label="Phone" value={guard.user.phone || "Not set"} />
+              <Field
+                label="Student ID"
+                value={guard.user.studentId || "Not assigned"}
+                accent="cyan"
+                mono
+              />
+              <Field
+                label="RFID Card UID"
+                value={guard.user.rfidUid || "Not assigned"}
+                accent="green"
+                mono
+              />
+              <Field label="Email Address" value={guard.user.email} span />
+            </FieldGrid>
+          </div>
+
+          <SectionCard
+            title="Password & Security"
+            subtitle="Passwords are changed through an emailed reset link"
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                fontSize: 13,
+                color: "var(--text-muted)",
+                lineHeight: 1.6,
+              }}
+            >
+              <ShieldCheck size={16} style={{ flexShrink: 0 }} />
+              Choose <strong>Change Password</strong> in the account menu at the
+              top right — a reset link will be sent to {guard.user.email}.
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            title="Contact & Support"
+            subtitle="Who to ask when something looks wrong"
+          >
+            <ul
+              style={{
+                fontSize: 13,
+                color: "var(--text-muted)",
+                paddingLeft: 18,
+                lineHeight: 2,
+              }}
+            >
+              <li>
+                <Mail size={12} style={{ display: "inline", marginRight: 6 }} />
+                A missing or wrong Student ID or RFID card — your system
+                administrator.
+              </li>
+              <li>
+                <Building2
+                  size={12}
+                  style={{ display: "inline", marginRight: 6 }}
+                />
+                An enrollment key that does not work — your lecturer or Head of
+                Department.
+              </li>
+              <li>
+                <GraduationCap
+                  size={12}
+                  style={{ display: "inline", marginRight: 6 }}
+                />
+                An attendance record you believe is wrong — your lecturer can
+                review and correct that session.
+              </li>
+              <li>
+                <Phone size={12} style={{ display: "inline", marginRight: 6 }} />
+                Keep your phone number up to date with the administration office.
+              </li>
+            </ul>
+          </SectionCard>
+        </div>
+      )}
+
+      <Toast toast={toast} />
+    </DashboardShell>
+  );
+}
+
+function SidebarChip({ label, value, tone }) {
+  const colors = {
+    cyan: {
+      bg: "rgba(72,202,228,0.08)",
+      border: "rgba(72,202,228,0.18)",
+      text: "var(--cyan-light)",
+    },
+    green: {
+      bg: "rgba(56,176,0,0.08)",
+      border: "rgba(56,176,0,0.18)",
+      text: "var(--green-light)",
+    },
+  }[tone];
+
+  return (
+    <div
+      style={{
+        padding: "10px 12px",
+        borderRadius: 10,
+        background: colors.bg,
+        border: `1px solid ${colors.border}`,
+        marginBottom: 8,
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          marginBottom: 3,
+        }}
+      >
+        <CreditCard size={12} color={colors.text} />
+        <span
+          style={{
+            fontSize: 10,
+            color: "var(--sidebar-text)",
+            textTransform: "uppercase",
+            letterSpacing: "0.8px",
+            fontWeight: 600,
+          }}
+        >
+          {label}
+        </span>
+      </div>
+      <div
+        style={{
+          fontSize: 12.5,
+          fontWeight: 700,
+          color: colors.text,
+          fontFamily: "monospace",
+          letterSpacing: 1,
+          wordBreak: "break-all",
+        }}
+      >
+        {value}
+      </div>
     </div>
   );
 }
